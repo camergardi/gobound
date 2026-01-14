@@ -96,7 +96,7 @@ func process(x int, name string) int {
 
 ### 1.1.1 Initialize Go Module [B] 👤A
 
-**Status:** [→]
+**Status:** [x]
 
 **Context:** Set up the Go module structure. All other tasks depend on this.
 
@@ -135,7 +135,7 @@ func process(x int, name string) int {
 
 ### 1.1.2 Create Stub Files with Interfaces [B] 👤A
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Define the public interfaces before implementation so components can be developed independently.
 
