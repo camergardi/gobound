@@ -51,12 +51,12 @@ Phase 1 can be parallelized across 3 agents after initial setup:
 
 | Task | Status | Notes |
 |------|--------|-------|
-| 1.3.1 [R] Research Facts | [ ] | Can start after 1.1.2 |
-| 1.3.2 Literal Checking | [ ] | |
-| 1.3.3 Call Checking | [ ] | |
-| 1.3.4 Return Checking | [ ] | |
-| 1.3.5 Assumes Handling | [ ] | |
-| 1.3.6 Solver Tests | [ ] | Unblocks Agent C |
+| 1.3.1 [R] Research Facts | [x] | Can start after 1.1.2 |
+| 1.3.2 Literal Checking | [x] | |
+| 1.3.3 Call Checking | [x] | |
+| 1.3.4 Return Checking | [x] | |
+| 1.3.5 Assumes Handling | [x] | |
+| 1.3.6 Solver Tests | [x] | Unblocks Agent C |
 
 ### Agent C: Reporter + CLI + Config
 **Owns:** `pkg/report/*`, `pkg/config/*`, `cmd/gobound/*`
