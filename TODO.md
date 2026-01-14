@@ -1,20 +1,59 @@
 # gobound - Implementation TODO
 
-> **For LLM Agents:** This document tracks all implementation work for `gobound`, a constraint annotation system for Go. Each task includes context, acceptance criteria, and examples. Read the full task before implementing. Mark checkboxes `[x]` when complete.
+> **For LLM Agents:** This document tracks all implementation work for `gobound`, a constraint annotation system for Go. Each task includes context, acceptance criteria, and examples. Read the full task before implementing.
+
+---
+
+## Before You Start
+
+1. **Read `AGENTS.md`** - Coordination rules and your assignment
+2. **Read `docs/plans/2026-01-13-gobound-design.md`** - Full system design
+3. **Claim your task** - Mark `[→]` before starting ANY work
+4. **Check dependencies** - Don't work on blocked tasks
 
 ---
 
 ## Document Conventions
 
+### Task Status (update these as you work)
 - `[ ]` = Not started
-- `[x]` = Complete
+- `[→]` = In progress (YOU MUST SET THIS BEFORE STARTING)
+- `[x]` = Complete (only after ALL acceptance criteria met)
+- `[!]` = Blocked (add note to BLOCKERS.md)
+- `[~]` = Skipped (add note why)
+
+### Task Tags
 - `[R]` = Research required before implementation
 - `[D]` = Has dependencies (see "Depends on" field)
 - `[B]` = Blocking other tasks
 
+### Agent Assignments
+- `👤A` = Agent A (Parser, Types, Setup)
+- `👤B` = Agent B (Solver)
+- `👤C` = Agent C (Reporter, CLI, Config)
+
 **File path format:** `pkg/parser/parser.go` means create/edit this file relative to repo root.
 
 **Anti-scope blocks:** Items marked "DO NOT" are explicit boundaries. Do not implement these even if they seem helpful.
+
+---
+
+## Parallelization Overview
+
+```
+Phase 1 can run with 3 agents after initial setup:
+
+Agent A: [1.1.1]→[1.1.2]→[1.2.*] (parser)
+              ↓
+Agent B:   [wait]→[1.3.1 R]→→→[1.3.*] (solver) ← needs 1.2.4 for full tests
+                                    ↓
+Agent C:                      [wait]→[1.4-1.7.*] (reporter, CLI, config)
+
+Key sync points:
+• 1.1.2 unblocks Agent B research
+• 1.2.4 unblocks Agent B integration
+• 1.3.6 unblocks Agent C
+```
 
 ---
 
@@ -55,7 +94,9 @@ func process(x int, name string) int {
 
 ## 1.1 Project Setup
 
-### 1.1.1 Initialize Go Module [B]
+### 1.1.1 Initialize Go Module [B] 👤A
+
+**Status:** [ ]
 
 **Context:** Set up the Go module structure. All other tasks depend on this.
 
@@ -92,7 +133,9 @@ func process(x int, name string) int {
 
 ---
 
-### 1.1.2 Create Stub Files with Interfaces [B]
+### 1.1.2 Create Stub Files with Interfaces [B] 👤A
+
+**Status:** [ ]
 
 **Context:** Define the public interfaces before implementation so components can be developed independently.
 
@@ -182,7 +225,9 @@ func process(x int, name string) int {
 
 ## 1.2 Comment Parser
 
-### 1.2.1 [R] Research: go/ast Comment Association
+### 1.2.1 [R] Research: go/ast Comment Association 👤A
+
+**Status:** [ ]
 
 **Context:** Before implementing the parser, understand how Go's AST associates comments with declarations.
 
@@ -222,7 +267,9 @@ func foo(x int) {
 
 ---
 
-### 1.2.2 Implement Constraint Comment Extraction [B]
+### 1.2.2 Implement Constraint Comment Extraction [B] 👤A
+
+**Status:** [ ]
 
 **Context:** Extract lines starting with `// requires:`, `// returns:`, or `// assumes:` from Go source and associate them with their declarations.
 
@@ -276,7 +323,9 @@ func process(x int, name string) int {
 
 ---
 
-### 1.2.3 Implement Constraint Expression Parser [B]
+### 1.2.3 Implement Constraint Expression Parser [B] 👤A
+
+**Status:** [ ]
 
 **Context:** Parse the raw constraint string into structured components (variable, operator, value).
 
@@ -318,7 +367,9 @@ value      := number | string_literal | "nil" | identifier
 
 ---
 
-### 1.2.4 Implement Compound Expression Parser
+### 1.2.4 Implement Compound Expression Parser [B] 👤A
+
+**Status:** [ ]
 
 **Context:** Extend expression parser to handle `&&` (AND) and `||` (OR) operators.
 
@@ -357,7 +408,9 @@ type Constraint struct {
 
 ---
 
-### 1.2.5 Parser Unit Tests
+### 1.2.5 Parser Unit Tests 👤A
+
+**Status:** [ ]
 
 **Context:** Comprehensive tests for the parser to ensure correctness.
 
@@ -403,7 +456,9 @@ type Constraint struct {
 
 ## 1.3 Constraint Solver
 
-### 1.3.1 [R] Research: Representing Known Facts
+### 1.3.1 [R] Research: Representing Known Facts 👤B
+
+**Status:** [ ]
 
 **Context:** The solver needs to track what it knows at each program point. Research how to represent this.
 
@@ -447,7 +502,9 @@ func (c *Context) CanProve(constraint Constraint) (proven bool, violated bool)
 
 ---
 
-### 1.3.2 Implement Literal Value Checking [B]
+### 1.3.2 Implement Literal Value Checking [B] 👤B
+
+**Status:** [ ]
 
 **Context:** Check if a literal value (like `5` or `-1`) satisfies or violates a constraint.
 
@@ -481,7 +538,9 @@ func (c *Context) CanProve(constraint Constraint) (proven bool, violated bool)
 
 ---
 
-### 1.3.3 Implement Function Call Checking [B]
+### 1.3.3 Implement Function Call Checking [B] 👤B
+
+**Status:** [ ]
 
 **Context:** At each function call site, check if the arguments satisfy the callee's `requires` constraints.
 
@@ -523,7 +582,9 @@ func main() {
 
 ---
 
-### 1.3.4 Implement Return Statement Checking
+### 1.3.4 Implement Return Statement Checking 👤B
+
+**Status:** [ ]
 
 **Context:** Check that return statements satisfy the function's `returns` constraints.
 
@@ -556,7 +617,9 @@ func compute() int {
 
 ---
 
-### 1.3.5 Implement Assumes Handling
+### 1.3.5 Implement Assumes Handling 👤B
+
+**Status:** [ ]
 
 **Context:** `assumes` statements inside functions should be treated as facts the solver accepts without proof.
 
@@ -593,7 +656,9 @@ In v1, this is simple: if there's an `assumes: X` before a call, and the call re
 
 ---
 
-### 1.3.6 Solver Unit Tests
+### 1.3.6 Solver Unit Tests [B] 👤B
+
+**Status:** [ ]
 
 **Context:** Comprehensive tests for the solver.
 
@@ -640,7 +705,9 @@ In v1, this is simple: if there's an `assumes: X` before a call, and the call re
 
 ## 1.4 Reporter
 
-### 1.4.1 Implement Text Output Format
+### 1.4.1 Implement Text Output Format 👤C
+
+**Status:** [ ]
 
 **Context:** Human-readable output similar to `go vet`.
 
@@ -675,7 +742,9 @@ path/to/file.go:23:9: warning: cannot prove constraint: ptr != nil
 
 ---
 
-### 1.4.2 Implement JSON Output Format
+### 1.4.2 Implement JSON Output Format 👤C
+
+**Status:** [ ]
 
 **Context:** Machine-readable output for CI and editor integration.
 
@@ -713,7 +782,9 @@ path/to/file.go:23:9: warning: cannot prove constraint: ptr != nil
 
 ---
 
-### 1.4.3 Reporter Unit Tests
+### 1.4.3 Reporter Unit Tests 👤C
+
+**Status:** [ ]
 
 **File paths:**
 - `pkg/report/report_test.go`
@@ -732,7 +803,9 @@ path/to/file.go:23:9: warning: cannot prove constraint: ptr != nil
 
 ## 1.5 CLI
 
-### 1.5.1 Implement Basic CLI Structure
+### 1.5.1 Implement Basic CLI Structure 👤C
+
+**Status:** [ ]
 
 **Context:** The `gobound check` command that ties everything together.
 
@@ -786,7 +859,9 @@ func main() {
 
 ---
 
-### 1.5.2 Implement File Pattern Expansion
+### 1.5.2 Implement File Pattern Expansion 👤C
+
+**Status:** [ ]
 
 **Context:** Handle `./...` patterns like Go tools do.
 
@@ -816,7 +891,9 @@ file.go      → single file
 
 ---
 
-### 1.5.3 CLI Integration Tests
+### 1.5.3 CLI Integration Tests 👤C
+
+**Status:** [ ]
 
 **Context:** End-to-end tests of the full CLI.
 
@@ -839,7 +916,9 @@ file.go      → single file
 
 ## 1.6 Configuration
 
-### 1.6.1 Implement Config File Loading
+### 1.6.1 Implement Config File Loading 👤C
+
+**Status:** [ ]
 
 **Context:** Load project-level configuration from `.gobound.yaml`.
 
@@ -872,7 +951,9 @@ exclude:
 
 ---
 
-### 1.6.2 Implement Per-File Override
+### 1.6.2 Implement Per-File Override 👤C
+
+**Status:** [ ]
 
 **Context:** Allow files to override project-level settings.
 
@@ -898,7 +979,9 @@ package critical
 
 ---
 
-### 1.6.3 Implement Ignore Directive
+### 1.6.3 Implement Ignore Directive 👤C
+
+**Status:** [ ]
 
 **Context:** Allow suppressing specific diagnostics.
 
@@ -921,7 +1004,9 @@ func process(cfg *Config) {}
 
 ## 1.7 Documentation & Polish
 
-### 1.7.1 Write README.md
+### 1.7.1 Write README.md 👤C
+
+**Status:** [ ]
 
 **File paths:**
 - `README.md`
@@ -938,7 +1023,9 @@ func process(cfg *Config) {}
 
 ---
 
-### 1.7.2 Add Example Project
+### 1.7.2 Add Example Project 👤C
+
+**Status:** [ ]
 
 **File paths:**
 - `examples/basic/main.go`
@@ -953,7 +1040,9 @@ func process(cfg *Config) {}
 
 ---
 
-### 1.7.3 Phase 1 Complete Validation
+### 1.7.3 Phase 1 Complete Validation 👤C
+
+**Status:** [ ]
 
 **Context:** Verify all Phase 1 requirements are met.
 
@@ -983,6 +1072,8 @@ func process(cfg *Config) {}
 
 ### 2.1.1 [R] Research: LSP Protocol
 
+**Status:** [ ]
+
 **Research questions:**
 1. What LSP messages are needed for diagnostics?
 2. How do editors trigger diagnostic refresh?
@@ -1000,6 +1091,8 @@ func process(cfg *Config) {}
 
 ### 2.1.2 Implement LSP Server Skeleton
 
+**Status:** [ ]
+
 **File paths:**
 - `pkg/lsp/server.go`
 - `pkg/lsp/protocol.go`
@@ -1016,6 +1109,8 @@ func process(cfg *Config) {}
 
 ### 2.1.3 Implement Diagnostic Publishing
 
+**Status:** [ ]
+
 **Acceptance criteria:**
 - [ ] Publishes diagnostics on `textDocument/didSave`
 - [ ] Publishes diagnostics on `textDocument/didOpen`
@@ -1027,6 +1122,8 @@ func process(cfg *Config) {}
 ---
 
 ### 2.1.4 Implement Hover Information
+
+**Status:** [ ]
 
 **Context:** Show active constraints when hovering over variables.
 
@@ -1040,6 +1137,8 @@ func process(cfg *Config) {}
 ---
 
 ### 2.1.5 Editor Integration Testing
+
+**Status:** [ ]
 
 **Acceptance criteria:**
 - [ ] Test in VS Code with generic LSP client
@@ -1062,6 +1161,8 @@ func process(cfg *Config) {}
 
 ### 3.1.1 [R] Research: Control Flow Graphs in Go
 
+**Status:** [ ]
+
 **Research questions:**
 1. How to build a CFG from Go AST?
 2. Existing libraries? (`golang.org/x/tools/go/cfg`?)
@@ -1072,6 +1173,8 @@ func process(cfg *Config) {}
 ---
 
 ### 3.1.2 Implement If-Branch Constraint Narrowing
+
+**Status:** [ ]
 
 **Example:**
 ```go
@@ -1091,6 +1194,8 @@ func process(x int) {
 
 ### 3.1.3 Implement Early Return Analysis
 
+**Status:** [ ]
+
 **Example:**
 ```go
 func process(x int) {
@@ -1108,6 +1213,8 @@ func process(x int) {
 
 ### 3.1.4 Implement Switch Statement Support
 
+**Status:** [ ]
+
 **Depends on:** 3.1.3
 
 ---
@@ -1116,11 +1223,15 @@ func process(x int) {
 
 ### 3.2.1 [R] Research: Tracking Struct Fields
 
+**Status:** [ ]
+
 **Depends on:** 3.1.4
 
 ---
 
 ### 3.2.2 Implement Struct Field Constraint Declarations
+
+**Status:** [ ]
 
 **Example:**
 ```go
@@ -1136,6 +1247,8 @@ type User struct {
 
 ### 3.2.3 Implement Constructor Checking
 
+**Status:** [ ]
+
 **Depends on:** 3.2.2
 
 ---
@@ -1144,6 +1257,8 @@ type User struct {
 
 ### 3.3.1 Implement contains() Function
 
+**Status:** [ ]
+
 **Example:** `// requires: email contains "@"`
 
 **Depends on:** 3.2.3
@@ -1151,6 +1266,8 @@ type User struct {
 ---
 
 ### 3.3.2 Implement startsWith() / endsWith()
+
+**Status:** [ ]
 
 **Depends on:** 3.3.1
 
@@ -1168,11 +1285,15 @@ type User struct {
 
 ### 4.1.1 [R] Research: Constraint Propagation Algorithms
 
+**Status:** [ ]
+
 **Depends on:** Phase 3 complete
 
 ---
 
 ### 4.1.2 Implement Arithmetic Expression Tracking
+
+**Status:** [ ]
 
 **Example:**
 ```go
@@ -1188,6 +1309,8 @@ func f(x int) {
 ---
 
 ### 4.1.3 Implement Assignment Tracking
+
+**Status:** [ ]
 
 **Example:**
 ```go
@@ -1205,6 +1328,8 @@ func f(x int) {
 ## 4.2 Cross-Function Analysis
 
 ### 4.2.1 Implement Return Value Propagation
+
+**Status:** [ ]
 
 **Example:**
 ```go
@@ -1225,6 +1350,8 @@ func main() {
 
 ### 4.3.1 Implement Set Membership
 
+**Status:** [ ]
+
 **Example:** `// requires: x in (1, 2, 3)`
 
 **Depends on:** 4.2.1
@@ -1232,6 +1359,8 @@ func main() {
 ---
 
 ### 4.3.2 Implement Named Constraints
+
+**Status:** [ ]
 
 **Example:**
 ```yaml
@@ -1261,17 +1390,23 @@ constraints:
 
 ### 5.1.1 [R] Research: SSA Form for Go
 
+**Status:** [ ]
+
 **Depends on:** Phase 4 complete
 
 ---
 
 ### 5.1.2 Implement Full Path Tracking
 
+**Status:** [ ]
+
 **Depends on:** 5.1.1
 
 ---
 
 ### 5.1.3 Implement Pointer Analysis
+
+**Status:** [ ]
 
 **Depends on:** 5.1.2
 
