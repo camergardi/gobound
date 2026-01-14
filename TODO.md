@@ -96,7 +96,7 @@ func process(x int, name string) int {
 
 ### 1.1.1 Initialize Go Module [B] 👤A
 
-**Status:** [ ]
+**Status:** [→]
 
 **Context:** Set up the Go module structure. All other tasks depend on this.
 
