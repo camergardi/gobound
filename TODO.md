@@ -584,7 +584,7 @@ func main() {
 
 ### 1.3.4 Implement Return Statement Checking 👤B
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Check that return statements satisfy the function's `returns` constraints.
 
