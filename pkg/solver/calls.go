@@ -1,0 +1,491 @@
+package solver
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strings"
+
+	"github.com/gobound/gobound/pkg/types"
+)
+
+// FuncConstraints holds the constraints for a function.
+type FuncConstraints struct {
+	Name       string             // Function name
+	Requires   []types.Constraint // requires constraints by parameter name
+	Returns    []types.Constraint // returns constraints
+	ParamNames []string           // Parameter names in order
+}
+
+// CallSite represents a function call and its arguments.
+type CallSite struct {
+	FuncName string   // Name of the called function
+	Args     []string // String representation of arguments
+	File     string
+	Line     int
+	Column   int
+}
+
+// CheckCallSite checks if the arguments at a call site satisfy the callee's requires constraints.
+// Returns diagnostics for violations and warnings.
+func CheckCallSite(call CallSite, funcConstraints FuncConstraints, ctx *Context) []types.Diagnostic {
+	var diagnostics []types.Diagnostic
+
+	// Get the requires constraints for the called function
+	requires := funcConstraints.Requires
+	if len(requires) == 0 {
+		return nil // No constraints to check
+	}
+
+	// Map parameter names to argument positions
+	paramToArg := make(map[string]string)
+	for i, paramName := range funcConstraints.ParamNames {
+		if i < len(call.Args) {
+			paramToArg[paramName] = call.Args[i]
+		}
+	}
+
+	// Check each requires constraint
+	for _, constraint := range requires {
+		argValue, ok := paramToArg[constraint.Variable]
+		if !ok {
+			// Also check for len(param) constraints
+			if strings.HasPrefix(constraint.Variable, "len(") && strings.HasSuffix(constraint.Variable, ")") {
+				innerVar := constraint.Variable[4 : len(constraint.Variable)-1]
+				if _, exists := paramToArg[innerVar]; !exists {
+					continue // Parameter not in function signature
+				}
+				// We can't easily evaluate len() on arguments in v1
+				// Mark as unknown
+				diagnostics = append(diagnostics, types.Diagnostic{
+					Level:      "warning",
+					Message:    fmt.Sprintf("cannot prove constraint: %s", constraint.Raw),
+					File:       call.File,
+					Line:       call.Line,
+					Column:     call.Column,
+					Constraint: constraint,
+				})
+				continue
+			}
+			continue // Parameter not in function signature
+		}
+
+		// Check the argument against the constraint
+		result := checkArgument(argValue, constraint, ctx)
+
+		switch result {
+		case Violated:
+			diagnostics = append(diagnostics, types.Diagnostic{
+				Level:      "error",
+				Message:    fmt.Sprintf("constraint violated: %s (argument is %s)", constraint.Raw, argValue),
+				File:       call.File,
+				Line:       call.Line,
+				Column:     call.Column,
+				Constraint: constraint,
+			})
+		case Unknown:
+			diagnostics = append(diagnostics, types.Diagnostic{
+				Level:      "warning",
+				Message:    fmt.Sprintf("cannot prove constraint: %s", constraint.Raw),
+				File:       call.File,
+				Line:       call.Line,
+				Column:     call.Column,
+				Constraint: constraint,
+			})
+		// Satisfied - no diagnostic needed
+		}
+	}
+
+	return diagnostics
+}
+
+// checkArgument checks if an argument satisfies a constraint.
+// Uses both literal checking and context facts.
+func checkArgument(argValue string, constraint types.Constraint, ctx *Context) CheckResult {
+	// If the argument is a literal, we can check it directly
+	if IsLiteral(argValue) {
+		return CheckLiteral(argValue, constraint)
+	}
+
+	// If the argument is a variable, check if we have known facts about it
+	return checkVariableAgainstConstraint(argValue, constraint, ctx)
+}
+
+// checkVariableAgainstConstraint checks if a variable satisfies a constraint based on known facts.
+func checkVariableAgainstConstraint(varName string, constraint types.Constraint, ctx *Context) CheckResult {
+	// Handle compound constraints
+	if constraint.Logic == "&&" {
+		for _, child := range constraint.Children {
+			result := checkVariableAgainstConstraint(varName, child, ctx)
+			if result == Violated {
+				return Violated
+			}
+			if result == Unknown {
+				return Unknown
+			}
+		}
+		return Satisfied
+	}
+
+	if constraint.Logic == "||" {
+		hasUnknown := false
+		for _, child := range constraint.Children {
+			result := checkVariableAgainstConstraint(varName, child, ctx)
+			if result == Satisfied {
+				return Satisfied
+			}
+			if result == Unknown {
+				hasUnknown = true
+			}
+		}
+		if hasUnknown {
+			return Unknown
+		}
+		return Violated
+	}
+
+	// Get facts about this variable
+	facts := ctx.GetFactsForVariable(varName)
+	if len(facts) == 0 {
+		return Unknown // No facts known about this variable
+	}
+
+	// Check if any fact directly satisfies the constraint
+	// For v1, we do simple exact matching
+	constraintVal, _ := ParseNumericValue(constraint.Value)
+
+	for _, fact := range facts {
+		// Check if the fact implies the constraint
+		if impliesSatisfaction(fact, constraint.Operator, constraintVal) {
+			return Satisfied
+		}
+		if impliesViolation(fact, constraint.Operator, constraintVal) {
+			return Violated
+		}
+	}
+
+	return Unknown
+}
+
+// impliesSatisfaction checks if a known fact implies the constraint is satisfied.
+func impliesSatisfaction(fact Fact, constraintOp string, constraintVal int64) bool {
+	factVal, ok := fact.Value.(int64)
+	if !ok {
+		// Handle nil comparison
+		if fact.Value == nil && constraintOp == "!=" {
+			return false // nil != nil is false
+		}
+		return false
+	}
+
+	// Check if the fact is exactly the same as the constraint
+	if fact.Operator == constraintOp && factVal == constraintVal {
+		return true
+	}
+
+	// Check implications
+	switch constraintOp {
+	case ">":
+		// fact: x > 5 implies x > 3
+		if fact.Operator == ">" && factVal >= constraintVal {
+			return true
+		}
+		// fact: x >= 5 implies x > 4
+		if fact.Operator == ">=" && factVal > constraintVal {
+			return true
+		}
+	case ">=":
+		// fact: x > 5 implies x >= 5
+		if fact.Operator == ">" && factVal >= constraintVal {
+			return true
+		}
+		// fact: x >= 5 implies x >= 5
+		if fact.Operator == ">=" && factVal >= constraintVal {
+			return true
+		}
+	case "<":
+		// fact: x < 5 implies x < 7
+		if fact.Operator == "<" && factVal <= constraintVal {
+			return true
+		}
+		// fact: x <= 5 implies x < 6
+		if fact.Operator == "<=" && factVal < constraintVal {
+			return true
+		}
+	case "<=":
+		// fact: x < 5 implies x <= 5
+		if fact.Operator == "<" && factVal <= constraintVal {
+			return true
+		}
+		// fact: x <= 5 implies x <= 5
+		if fact.Operator == "<=" && factVal <= constraintVal {
+			return true
+		}
+	case "==":
+		// Only exact match implies ==
+		if fact.Operator == "==" && factVal == constraintVal {
+			return true
+		}
+	case "!=":
+		// fact: x != 5 implies x != 5
+		if fact.Operator == "!=" && factVal == constraintVal {
+			return true
+		}
+		// fact: x > 5 implies x != 3
+		if fact.Operator == ">" && factVal >= constraintVal {
+			return true
+		}
+		// fact: x < 5 implies x != 7
+		if fact.Operator == "<" && factVal <= constraintVal {
+			return true
+		}
+	}
+
+	return false
+}
+
+// impliesViolation checks if a known fact implies the constraint is violated.
+func impliesViolation(fact Fact, constraintOp string, constraintVal int64) bool {
+	factVal, ok := fact.Value.(int64)
+	if !ok {
+		return false
+	}
+
+	switch constraintOp {
+	case ">":
+		// fact: x == 5 violates x > 5
+		if fact.Operator == "==" && factVal <= constraintVal {
+			return true
+		}
+		// fact: x <= 5 violates x > 5
+		if fact.Operator == "<=" && factVal <= constraintVal {
+			return true
+		}
+		// fact: x < 5 violates x > 5
+		if fact.Operator == "<" && factVal <= constraintVal {
+			return true
+		}
+	case ">=":
+		// fact: x == 5 violates x >= 6
+		if fact.Operator == "==" && factVal < constraintVal {
+			return true
+		}
+		// fact: x < 5 violates x >= 5
+		if fact.Operator == "<" && factVal <= constraintVal {
+			return true
+		}
+	case "<":
+		// fact: x == 5 violates x < 5
+		if fact.Operator == "==" && factVal >= constraintVal {
+			return true
+		}
+		// fact: x >= 5 violates x < 5
+		if fact.Operator == ">=" && factVal >= constraintVal {
+			return true
+		}
+		// fact: x > 5 violates x < 5
+		if fact.Operator == ">" && factVal >= constraintVal {
+			return true
+		}
+	case "<=":
+		// fact: x == 5 violates x <= 4
+		if fact.Operator == "==" && factVal > constraintVal {
+			return true
+		}
+		// fact: x > 5 violates x <= 5
+		if fact.Operator == ">" && factVal >= constraintVal {
+			return true
+		}
+	case "==":
+		// fact: x != 5 violates x == 5
+		if fact.Operator == "!=" && factVal == constraintVal {
+			return true
+		}
+		// fact: x > 5 violates x == 5
+		if fact.Operator == ">" && factVal >= constraintVal {
+			return true
+		}
+		// fact: x < 5 violates x == 5
+		if fact.Operator == "<" && factVal <= constraintVal {
+			return true
+		}
+	case "!=":
+		// fact: x == 5 violates x != 5
+		if fact.Operator == "==" && factVal == constraintVal {
+			return true
+		}
+	}
+
+	return false
+}
+
+// ExtractCallSites parses Go source and extracts all function call sites.
+func ExtractCallSites(filename string, src []byte) ([]CallSite, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+
+	var callSites []CallSite
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+
+		// Get the function name
+		funcName := extractFuncName(call.Fun)
+		if funcName == "" {
+			return true
+		}
+
+		// Get the position
+		pos := fset.Position(call.Pos())
+
+		// Extract argument representations
+		var args []string
+		for _, arg := range call.Args {
+			args = append(args, exprToString(arg, src))
+		}
+
+		callSites = append(callSites, CallSite{
+			FuncName: funcName,
+			Args:     args,
+			File:     filename,
+			Line:     pos.Line,
+			Column:   pos.Column,
+		})
+
+		return true
+	})
+
+	return callSites, nil
+}
+
+// extractFuncName extracts the function name from a call expression.
+func extractFuncName(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		// For method calls like obj.Method(), return Method
+		return e.Sel.Name
+	default:
+		return ""
+	}
+}
+
+// exprToString converts an expression to its string representation.
+func exprToString(expr ast.Expr, src []byte) string {
+	// Get the source text for the expression
+	start := int(expr.Pos()) - 1
+	end := int(expr.End()) - 1
+	if start >= 0 && end <= len(src) && start < end {
+		return string(src[start:end])
+	}
+	return ""
+}
+
+// BuildFuncConstraintsMap builds a map of function name to constraints from constraint sets.
+func BuildFuncConstraintsMap(sets []*types.ConstraintSet, filename string, src []byte) (map[string]FuncConstraints, error) {
+	result := make(map[string]FuncConstraints)
+
+	// Parse the source to get function declarations and parameter names
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+
+	// First, collect all function declarations and their parameter names
+	funcParams := make(map[string][]string)
+	ast.Inspect(file, func(n ast.Node) bool {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok {
+			return true
+		}
+
+		var params []string
+		if fn.Type.Params != nil {
+			for _, field := range fn.Type.Params.List {
+				for _, name := range field.Names {
+					params = append(params, name.Name)
+				}
+			}
+		}
+		funcParams[fn.Name.Name] = params
+		return true
+	})
+
+	// Group constraints by kind and function
+	// For this, we need to track which function each constraint belongs to
+	// This requires correlating constraint lines with function declarations
+
+	funcLines := make(map[string]int) // function name -> line number
+	ast.Inspect(file, func(n ast.Node) bool {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok {
+			return true
+		}
+		pos := fset.Position(fn.Pos())
+		funcLines[fn.Name.Name] = pos.Line
+		return true
+	})
+
+	// Build the map from constraint sets
+	for _, set := range sets {
+		if set.File != filename {
+			continue
+		}
+
+		for _, c := range set.Constraints {
+			// Find which function this constraint belongs to by finding
+			// the function whose declaration is right after this constraint
+			funcName := findFunctionForConstraint(c.Line, funcLines)
+			if funcName == "" {
+				continue
+			}
+
+			fc, exists := result[funcName]
+			if !exists {
+				fc = FuncConstraints{
+					Name:       funcName,
+					ParamNames: funcParams[funcName],
+				}
+			}
+
+			switch c.Kind {
+			case "requires":
+				fc.Requires = append(fc.Requires, c)
+			case "returns":
+				fc.Returns = append(fc.Returns, c)
+			}
+
+			result[funcName] = fc
+		}
+	}
+
+	return result, nil
+}
+
+// findFunctionForConstraint finds the function name for a constraint at the given line.
+func findFunctionForConstraint(constraintLine int, funcLines map[string]int) string {
+	var bestFunc string
+	bestDist := int(^uint(0) >> 1) // Max int
+
+	for funcName, funcLine := range funcLines {
+		// The constraint should be before the function declaration
+		if funcLine > constraintLine {
+			dist := funcLine - constraintLine
+			if dist < bestDist {
+				bestDist = dist
+				bestFunc = funcName
+			}
+		}
+	}
+
+	return bestFunc
+}

@@ -540,7 +540,7 @@ func (c *Context) CanProve(constraint Constraint) (proven bool, violated bool)
 
 ### 1.3.3 Implement Function Call Checking [B] 👤B
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** At each function call site, check if the arguments satisfy the callee's `requires` constraints.
 
