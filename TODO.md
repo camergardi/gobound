@@ -458,7 +458,7 @@ type Constraint struct {
 
 ### 1.3.1 [R] Research: Representing Known Facts 👤B
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** The solver needs to track what it knows at each program point. Research how to represent this.
 
