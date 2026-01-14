@@ -504,7 +504,7 @@ func (c *Context) CanProve(constraint Constraint) (proven bool, violated bool)
 
 ### 1.3.2 Implement Literal Value Checking [B] 👤B
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Check if a literal value (like `5` or `-1`) satisfies or violates a constraint.
 
