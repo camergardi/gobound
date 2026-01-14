@@ -1,0 +1,251 @@
+package parser
+
+import (
+	"fmt"
+	"strings"
+	"unicode"
+
+	"github.com/gobound/gobound/pkg/types"
+)
+
+// operators in order of length (longest first for proper matching)
+var operators = []string{">=", "<=", "==", "!=", ">", "<"}
+
+// ParseExpression parses a raw constraint expression string into its components.
+// For simple expressions like "x > 0", it fills Variable, Operator, and Value.
+// For compound expressions (handled in task 1.2.4), it sets Logic and Children.
+func ParseExpression(raw string) (*types.Constraint, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, fmt.Errorf("empty constraint expression")
+	}
+
+	// Find the operator
+	opIndex, operator := findOperator(raw)
+	if opIndex == -1 {
+		return nil, fmt.Errorf("no valid operator found in expression: %q", raw)
+	}
+
+	// Split into left and right parts
+	left := strings.TrimSpace(raw[:opIndex])
+	right := strings.TrimSpace(raw[opIndex+len(operator):])
+
+	if left == "" {
+		return nil, fmt.Errorf("missing variable in expression: %q", raw)
+	}
+	if right == "" {
+		return nil, fmt.Errorf("missing value in expression: %q", raw)
+	}
+
+	// Validate the variable part
+	if !isValidVariable(left) {
+		return nil, fmt.Errorf("invalid variable syntax: %q", left)
+	}
+
+	// Validate the value part
+	if !isValidValue(right) {
+		return nil, fmt.Errorf("invalid value syntax: %q", right)
+	}
+
+	return &types.Constraint{
+		Raw:      raw,
+		Variable: left,
+		Operator: operator,
+		Value:    right,
+	}, nil
+}
+
+// findOperator finds the operator in the expression and returns its index and the operator string.
+// Returns -1 and empty string if no operator is found.
+func findOperator(expr string) (int, string) {
+	// Track if we're inside a string literal or parentheses
+	inString := false
+	parenDepth := 0
+
+	for i := 0; i < len(expr); i++ {
+		ch := expr[i]
+
+		// Track string literals
+		if ch == '"' && (i == 0 || expr[i-1] != '\\') {
+			inString = !inString
+			continue
+		}
+
+		// Skip if inside string
+		if inString {
+			continue
+		}
+
+		// Track parentheses (for len() expressions)
+		if ch == '(' {
+			parenDepth++
+			continue
+		}
+		if ch == ')' {
+			parenDepth--
+			continue
+		}
+
+		// Only look for operators at top level
+		if parenDepth == 0 {
+			// Check for operators (longest first)
+			for _, op := range operators {
+				if i+len(op) <= len(expr) && expr[i:i+len(op)] == op {
+					return i, op
+				}
+			}
+		}
+	}
+
+	return -1, ""
+}
+
+// isValidVariable checks if the string is a valid variable expression.
+// Valid forms: identifier, len(identifier)
+func isValidVariable(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return false
+	}
+
+	// Check for len() expression
+	if strings.HasPrefix(v, "len(") && strings.HasSuffix(v, ")") {
+		inner := v[4 : len(v)-1]
+		return isValidIdentifier(inner)
+	}
+
+	// Simple identifier
+	return isValidIdentifier(v)
+}
+
+// isValidIdentifier checks if the string is a valid Go identifier.
+func isValidIdentifier(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+
+	for i, r := range s {
+		if i == 0 {
+			// First character must be letter or underscore
+			if !unicode.IsLetter(r) && r != '_' {
+				return false
+			}
+		} else {
+			// Subsequent characters can be letter, digit, underscore, or dot (for field access)
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '.' {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+// isValidValue checks if the string is a valid value expression.
+// Valid forms: number, string literal, nil, identifier
+func isValidValue(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return false
+	}
+
+	// Check for nil
+	if v == "nil" {
+		return true
+	}
+
+	// Check for string literal
+	if strings.HasPrefix(v, "\"") && strings.HasSuffix(v, "\"") {
+		return isValidStringLiteral(v)
+	}
+
+	// Check for number (including negative)
+	if isValidNumber(v) {
+		return true
+	}
+
+	// Check for identifier (variable reference)
+	return isValidIdentifier(v)
+}
+
+// isValidNumber checks if the string is a valid number literal.
+func isValidNumber(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+
+	start := 0
+	// Allow leading minus sign
+	if s[0] == '-' {
+		if len(s) == 1 {
+			return false
+		}
+		start = 1
+	}
+
+	hasDigit := false
+	hasDot := false
+
+	for i := start; i < len(s); i++ {
+		ch := s[i]
+		if ch >= '0' && ch <= '9' {
+			hasDigit = true
+		} else if ch == '.' {
+			if hasDot {
+				return false // Multiple dots
+			}
+			hasDot = true
+		} else {
+			return false
+		}
+	}
+
+	return hasDigit
+}
+
+// isValidStringLiteral checks if the string is a valid Go string literal.
+func isValidStringLiteral(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	if !strings.HasPrefix(s, "\"") || !strings.HasSuffix(s, "\"") {
+		return false
+	}
+
+	// Check for properly escaped characters
+	content := s[1 : len(s)-1]
+	escaped := false
+	for _, ch := range content {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			continue
+		}
+		// Unescaped quote inside string is invalid
+		if ch == '"' {
+			return false
+		}
+	}
+
+	// Trailing backslash without escaped char is invalid
+	return !escaped
+}
+
+// ApplyParsedExpression applies the parsed expression fields to a constraint.
+// This updates Variable, Operator, and Value based on parsing the Raw field.
+func ApplyParsedExpression(c *types.Constraint) error {
+	parsed, err := ParseExpression(c.Raw)
+	if err != nil {
+		return err
+	}
+
+	c.Variable = parsed.Variable
+	c.Operator = parsed.Operator
+	c.Value = parsed.Value
+	return nil
+}

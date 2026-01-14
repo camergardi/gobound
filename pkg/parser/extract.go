@@ -41,13 +41,17 @@ func extractFunctionConstraints(fn *ast.FuncDecl, fset *token.FileSet, filename 
 			if strings.HasPrefix(text, kw.prefix) {
 				raw := strings.TrimSpace(text[len(kw.prefix):])
 				if raw != "" {
-					constraints = append(constraints, types.Constraint{
+					c := types.Constraint{
 						Raw:    raw,
 						Kind:   kw.kind,
 						File:   filename,
 						Line:   pos.Line,
 						Column: pos.Column,
-					})
+					}
+					// Parse the expression to fill Variable, Operator, Value
+					// Ignore parse errors here - they'll be caught later
+					_ = ApplyParsedExpression(&c)
+					constraints = append(constraints, c)
 				}
 				break
 			}
@@ -80,13 +84,17 @@ func extractBodyConstraints(fn *ast.FuncDecl, file *ast.File, fset *token.FileSe
 				if strings.HasPrefix(text, "assumes:") {
 					raw := strings.TrimSpace(text[len("assumes:"):])
 					if raw != "" {
-						constraints = append(constraints, types.Constraint{
+						c := types.Constraint{
 							Raw:    raw,
 							Kind:   "assumes",
 							File:   filename,
 							Line:   pos.Line,
 							Column: pos.Column,
-						})
+						}
+						// Parse the expression to fill Variable, Operator, Value
+						// Ignore parse errors here - they'll be caught later
+						_ = ApplyParsedExpression(&c)
+						constraints = append(constraints, c)
 					}
 				}
 			}

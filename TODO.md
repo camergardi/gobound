@@ -325,7 +325,7 @@ func process(x int, name string) int {
 
 ### 1.2.3 Implement Constraint Expression Parser [B] 👤A
 
-**Status:** [→]
+**Status:** [x]
 
 **Context:** Parse the raw constraint string into structured components (variable, operator, value).
 
@@ -369,7 +369,7 @@ value      := number | string_literal | "nil" | identifier
 
 ### 1.2.4 Implement Compound Expression Parser [B] 👤A
 
-**Status:** [ ]
+**Status:** [→]
 
 **Context:** Extend expression parser to handle `&&` (AND) and `||` (OR) operators.
 

@@ -41,8 +41,8 @@ Phase 1 can be parallelized across 3 agents after initial setup:
 | 1.1.2 Create Stub Files | [x] | Blocks Agents B and C |
 | 1.2.1 [R] Research go/ast | [x] | |
 | 1.2.2 Comment Extraction | [x] | |
-| 1.2.3 Expression Parser | [→] | |
-| 1.2.4 Compound Expressions | [ ] | Unblocks Agent B |
+| 1.2.3 Expression Parser | [x] | |
+| 1.2.4 Compound Expressions | [→] | Unblocks Agent B |
 | 1.2.5 Parser Tests | [ ] | |
 
 ### Agent B: Solver
