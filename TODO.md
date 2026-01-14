@@ -658,7 +658,7 @@ In v1, this is simple: if there's an `assumes: X` before a call, and the call re
 
 ### 1.3.6 Solver Unit Tests [B] 👤B
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Comprehensive tests for the solver.
 
