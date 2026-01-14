@@ -269,7 +269,7 @@ func foo(x int) {
 
 ### 1.2.2 Implement Constraint Comment Extraction [B] 👤A
 
-**Status:** [→]
+**Status:** [x]
 
 **Context:** Extract lines starting with `// requires:`, `// returns:`, or `// assumes:` from Go source and associate them with their declarations.
 
@@ -325,7 +325,7 @@ func process(x int, name string) int {
 
 ### 1.2.3 Implement Constraint Expression Parser [B] 👤A
 
-**Status:** [ ]
+**Status:** [→]
 
 **Context:** Parse the raw constraint string into structured components (variable, operator, value).
 
