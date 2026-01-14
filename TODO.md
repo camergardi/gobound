@@ -619,7 +619,7 @@ func compute() int {
 
 ### 1.3.5 Implement Assumes Handling 👤B
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** `assumes` statements inside functions should be treated as facts the solver accepts without proof.
 
