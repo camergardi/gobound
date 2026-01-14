@@ -410,7 +410,7 @@ type Constraint struct {
 
 ### 1.2.5 Parser Unit Tests 👤A
 
-**Status:** [→]
+**Status:** [x]
 
 **Context:** Comprehensive tests for the parser to ensure correctness.
 
