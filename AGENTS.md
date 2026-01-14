@@ -42,8 +42,8 @@ Phase 1 can be parallelized across 3 agents after initial setup:
 | 1.2.1 [R] Research go/ast | [x] | |
 | 1.2.2 Comment Extraction | [x] | |
 | 1.2.3 Expression Parser | [x] | |
-| 1.2.4 Compound Expressions | [→] | Unblocks Agent B |
-| 1.2.5 Parser Tests | [ ] | |
+| 1.2.4 Compound Expressions | [x] | Unblocks Agent B |
+| 1.2.5 Parser Tests | [→] | |
 
 ### Agent B: Solver
 **Owns:** `pkg/solver/*`, `docs/research/solver-facts.md`

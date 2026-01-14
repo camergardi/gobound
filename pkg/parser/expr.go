@@ -11,16 +11,49 @@ import (
 // operators in order of length (longest first for proper matching)
 var operators = []string{">=", "<=", "==", "!=", ">", "<"}
 
+// logicalOperators are checked before comparison operators
+var logicalOperators = []string{"&&", "||"}
+
 // ParseExpression parses a raw constraint expression string into its components.
 // For simple expressions like "x > 0", it fills Variable, Operator, and Value.
-// For compound expressions (handled in task 1.2.4), it sets Logic and Children.
+// For compound expressions like "x > 0 && x < 100", it sets Logic and Children.
 func ParseExpression(raw string) (*types.Constraint, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, fmt.Errorf("empty constraint expression")
 	}
 
-	// Find the operator
+	// First, check for compound expressions (&&, ||)
+	parts, logicOp, err := splitByLogicalOperator(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	// If we found a logical operator, this is a compound expression
+	if logicOp != "" {
+		children := make([]types.Constraint, len(parts))
+		for i, part := range parts {
+			child, err := ParseExpression(part)
+			if err != nil {
+				return nil, fmt.Errorf("in sub-expression %d: %w", i+1, err)
+			}
+			children[i] = *child
+		}
+
+		return &types.Constraint{
+			Raw:      raw,
+			Logic:    logicOp,
+			Children: children,
+		}, nil
+	}
+
+	// No logical operator found, parse as simple expression
+	return parseSimpleExpression(raw)
+}
+
+// parseSimpleExpression parses a simple comparison expression (no && or ||).
+func parseSimpleExpression(raw string) (*types.Constraint, error) {
+	// Find the comparison operator
 	opIndex, operator := findOperator(raw)
 	if opIndex == -1 {
 		return nil, fmt.Errorf("no valid operator found in expression: %q", raw)
@@ -55,7 +88,93 @@ func ParseExpression(raw string) (*types.Constraint, error) {
 	}, nil
 }
 
-// findOperator finds the operator in the expression and returns its index and the operator string.
+// splitByLogicalOperator splits an expression by && or ||.
+// Returns the parts, the operator found (or ""), and any error.
+// Returns error if both && and || are found (mixing not allowed).
+func splitByLogicalOperator(expr string) ([]string, string, error) {
+	// Track if we're inside a string literal or parentheses
+	inString := false
+	parenDepth := 0
+
+	// Find all logical operators and their positions
+	type opPos struct {
+		index int
+		op    string
+	}
+	var positions []opPos
+
+	for i := 0; i < len(expr); i++ {
+		ch := expr[i]
+
+		// Track string literals
+		if ch == '"' && (i == 0 || expr[i-1] != '\\') {
+			inString = !inString
+			continue
+		}
+
+		// Skip if inside string
+		if inString {
+			continue
+		}
+
+		// Track parentheses
+		if ch == '(' {
+			parenDepth++
+			continue
+		}
+		if ch == ')' {
+			parenDepth--
+			continue
+		}
+
+		// Only look for operators at top level
+		if parenDepth == 0 {
+			for _, op := range logicalOperators {
+				if i+len(op) <= len(expr) && expr[i:i+len(op)] == op {
+					positions = append(positions, opPos{index: i, op: op})
+					i += len(op) - 1 // Skip past the operator
+					break
+				}
+			}
+		}
+	}
+
+	// No logical operators found
+	if len(positions) == 0 {
+		return nil, "", nil
+	}
+
+	// Check that all operators are the same
+	firstOp := positions[0].op
+	for _, pos := range positions {
+		if pos.op != firstOp {
+			return nil, "", fmt.Errorf("mixing && and || operators is not allowed without parentheses: %q", expr)
+		}
+	}
+
+	// Split the expression by the operator positions
+	var parts []string
+	lastEnd := 0
+	for _, pos := range positions {
+		part := strings.TrimSpace(expr[lastEnd:pos.index])
+		if part == "" {
+			return nil, "", fmt.Errorf("empty sub-expression before %s in: %q", firstOp, expr)
+		}
+		parts = append(parts, part)
+		lastEnd = pos.index + len(firstOp)
+	}
+
+	// Add the last part
+	lastPart := strings.TrimSpace(expr[lastEnd:])
+	if lastPart == "" {
+		return nil, "", fmt.Errorf("empty sub-expression after %s in: %q", firstOp, expr)
+	}
+	parts = append(parts, lastPart)
+
+	return parts, firstOp, nil
+}
+
+// findOperator finds the comparison operator in the expression and returns its index and the operator string.
 // Returns -1 and empty string if no operator is found.
 func findOperator(expr string) (int, string) {
 	// Track if we're inside a string literal or parentheses
@@ -88,7 +207,7 @@ func findOperator(expr string) (int, string) {
 
 		// Only look for operators at top level
 		if parenDepth == 0 {
-			// Check for operators (longest first)
+			// Check for comparison operators (longest first)
 			for _, op := range operators {
 				if i+len(op) <= len(expr) && expr[i:i+len(op)] == op {
 					return i, op
@@ -237,7 +356,7 @@ func isValidStringLiteral(s string) bool {
 }
 
 // ApplyParsedExpression applies the parsed expression fields to a constraint.
-// This updates Variable, Operator, and Value based on parsing the Raw field.
+// This updates Variable, Operator, Value (and Logic, Children for compound) based on parsing the Raw field.
 func ApplyParsedExpression(c *types.Constraint) error {
 	parsed, err := ParseExpression(c.Raw)
 	if err != nil {
@@ -247,5 +366,7 @@ func ApplyParsedExpression(c *types.Constraint) error {
 	c.Variable = parsed.Variable
 	c.Operator = parsed.Operator
 	c.Value = parsed.Value
+	c.Logic = parsed.Logic
+	c.Children = parsed.Children
 	return nil
 }

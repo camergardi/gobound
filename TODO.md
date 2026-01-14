@@ -369,7 +369,7 @@ value      := number | string_literal | "nil" | identifier
 
 ### 1.2.4 Implement Compound Expression Parser [B] 👤A
 
-**Status:** [→]
+**Status:** [x]
 
 **Context:** Extend expression parser to handle `&&` (AND) and `||` (OR) operators.
 
@@ -410,7 +410,7 @@ type Constraint struct {
 
 ### 1.2.5 Parser Unit Tests 👤A
 
-**Status:** [ ]
+**Status:** [→]
 
 **Context:** Comprehensive tests for the parser to ensure correctness.
 
