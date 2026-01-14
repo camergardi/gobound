@@ -227,7 +227,7 @@ func process(x int, name string) int {
 
 ### 1.2.1 [R] Research: go/ast Comment Association 👤A
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Before implementing the parser, understand how Go's AST associates comments with declarations.
 
@@ -269,7 +269,7 @@ func foo(x int) {
 
 ### 1.2.2 Implement Constraint Comment Extraction [B] 👤A
 
-**Status:** [ ]
+**Status:** [→]
 
 **Context:** Extract lines starting with `// requires:`, `// returns:`, or `// assumes:` from Go source and associate them with their declarations.
 

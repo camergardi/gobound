@@ -37,10 +37,10 @@ Phase 1 can be parallelized across 3 agents after initial setup:
 
 | Task | Status | Notes |
 |------|--------|-------|
-| 1.1.1 Initialize Go Module | [→] | **START HERE** - blocks all other work |
-| 1.1.2 Create Stub Files | [ ] | Blocks Agents B and C |
-| 1.2.1 [R] Research go/ast | [ ] | |
-| 1.2.2 Comment Extraction | [ ] | |
+| 1.1.1 Initialize Go Module | [x] | **START HERE** - blocks all other work |
+| 1.1.2 Create Stub Files | [x] | Blocks Agents B and C |
+| 1.2.1 [R] Research go/ast | [x] | |
+| 1.2.2 Comment Extraction | [→] | |
 | 1.2.3 Expression Parser | [ ] | |
 | 1.2.4 Compound Expressions | [ ] | Unblocks Agent B |
 | 1.2.5 Parser Tests | [ ] | |
