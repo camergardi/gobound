@@ -271,3 +271,185 @@ func TestCLI_UnknownCommand(t *testing.T) {
 		t.Errorf("expected 'unknown command' error, got: %s", stderr)
 	}
 }
+
+// =============================================================================
+// EDGE CASE TESTS
+// =============================================================================
+
+func TestCLI_EdgeCase_NonExistentFile(t *testing.T) {
+	binPath := buildGobound(t)
+
+	_, _, exitCode := runGobound(t, binPath, "check", "nonexistent.go")
+
+	// Should exit with code 0 (no files found)
+	if exitCode != 0 {
+		t.Errorf("expected exit code 0 for nonexistent file, got %d", exitCode)
+	}
+}
+
+func TestCLI_EdgeCase_EmptyDirectory(t *testing.T) {
+	binPath := buildGobound(t)
+	tmpDir := t.TempDir()
+
+	_, stderr, exitCode := runGobound(t, binPath, "check", tmpDir+"/...")
+
+	// Should exit with code 0 (no Go files found)
+	if exitCode != 0 {
+		t.Errorf("expected exit code 0 for empty directory, got %d", exitCode)
+	}
+
+	// Should show no Go files message
+	if !strings.Contains(stderr, "no Go files") {
+		t.Errorf("expected 'no Go files' message, got stderr: %s", stderr)
+	}
+}
+
+func TestCLI_EdgeCase_CleanCode(t *testing.T) {
+	binPath := buildGobound(t)
+	tmpDir := t.TempDir()
+
+	// Create a clean Go file with satisfied constraints
+	cleanFile := filepath.Join(tmpDir, "clean.go")
+	code := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+	needsPositive(5)  // satisfies x > 0
+	needsPositive(10) // satisfies x > 0
+}
+`
+	if err := os.WriteFile(cleanFile, []byte(code), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, exitCode := runGobound(t, binPath, "check", cleanFile)
+
+	// Should exit with code 0 (no errors)
+	if exitCode != 0 {
+		t.Errorf("expected exit code 0 for clean code, got %d\nstdout: %s", exitCode, stdout)
+	}
+}
+
+func TestCLI_EdgeCase_MultipleViolations(t *testing.T) {
+	binPath := buildGobound(t)
+	tmpDir := t.TempDir()
+
+	// Create a file with multiple violations
+	violationsFile := filepath.Join(tmpDir, "multi_violations.go")
+	code := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+// requires: p != nil
+func needsNonNil(p *int) {}
+
+func caller() {
+	needsPositive(-1)  // violation 1
+	needsPositive(-5)  // violation 2
+	needsNonNil(nil)   // violation 3
+}
+`
+	if err := os.WriteFile(violationsFile, []byte(code), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, exitCode := runGobound(t, binPath, "check", violationsFile)
+
+	// Should exit with code 2 (errors)
+	if exitCode != 2 {
+		t.Errorf("expected exit code 2 for violations, got %d", exitCode)
+	}
+
+	// Should have multiple errors
+	errorCount := strings.Count(stdout, "error:")
+	if errorCount < 3 {
+		t.Errorf("expected at least 3 errors, got %d in: %s", errorCount, stdout)
+	}
+}
+
+func TestCLI_EdgeCase_CrossFileChecking(t *testing.T) {
+	binPath := buildGobound(t)
+	tmpDir := t.TempDir()
+
+	// Create api.go with constraints
+	apiFile := filepath.Join(tmpDir, "api.go")
+	apiCode := `package test
+
+// requires: x > 0
+func ProcessValue(x int) int {
+	return x * 2
+}
+`
+	if err := os.WriteFile(apiFile, []byte(apiCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create caller.go that violates the constraint
+	callerFile := filepath.Join(tmpDir, "caller.go")
+	callerCode := `package test
+
+func UsesAPI() {
+	ProcessValue(-1) // should error: violates x > 0
+	ProcessValue(5)  // should pass
+}
+`
+	if err := os.WriteFile(callerFile, []byte(callerCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, exitCode := runGobound(t, binPath, "check", tmpDir+"/...")
+
+	// Should exit with code 2 (error)
+	if exitCode != 2 {
+		t.Errorf("expected exit code 2 for cross-file violation, got %d", exitCode)
+	}
+
+	// Should detect the violation
+	if !strings.Contains(stdout, "error:") {
+		t.Errorf("expected error in cross-file check, got: %s", stdout)
+	}
+
+	// Violation should be in caller.go
+	if !strings.Contains(stdout, "caller.go") {
+		t.Errorf("expected error location in caller.go, got: %s", stdout)
+	}
+}
+
+func TestCLI_EdgeCase_WarnLevelOff(t *testing.T) {
+	binPath := buildGobound(t)
+	tmpDir := t.TempDir()
+
+	// Create a file that generates warnings
+	warningFile := filepath.Join(tmpDir, "warning.go")
+	code := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+	val := getVal()
+	needsPositive(val) // warning: cannot prove constraint
+}
+
+func getVal() int { return 1 }
+`
+	if err := os.WriteFile(warningFile, []byte(code), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run with --warn-level=off
+	stdout, _, exitCode := runGobound(t, binPath, "check", "--warn-level=off", warningFile)
+
+	// Should exit with code 0 (warnings are suppressed)
+	if exitCode != 0 {
+		t.Errorf("expected exit code 0 with warn-level=off, got %d\nstdout: %s", exitCode, stdout)
+	}
+
+	// Should not contain warning
+	if strings.Contains(stdout, "warning:") {
+		t.Errorf("expected no warnings with warn-level=off, got: %s", stdout)
+	}
+}

@@ -320,3 +320,360 @@ func foo(x int) {}
 		t.Errorf("second child incorrect: %+v", c.Children[1])
 	}
 }
+
+// =============================================================================
+// EDGE CASE TESTS
+// =============================================================================
+
+// TestParseEdgeCase_EmptySource tests parsing empty source
+func TestParseEdgeCase_EmptySource(t *testing.T) {
+	t.Run("empty source returns error", func(t *testing.T) {
+		_, err := Parse("test.go", []byte(""))
+		if err == nil {
+			t.Error("expected error for empty source")
+		}
+	})
+
+	t.Run("nil source returns error", func(t *testing.T) {
+		_, err := Parse("test.go", nil)
+		if err == nil {
+			t.Error("expected error for nil source")
+		}
+	})
+}
+
+// TestParseEdgeCase_NoConstraints tests parsing source with no constraints
+func TestParseEdgeCase_NoConstraints(t *testing.T) {
+	src := `package test
+
+func foo(x int) {}
+`
+	cs, err := Parse("test.go", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if len(cs.Constraints) != 0 {
+		t.Errorf("expected 0 constraints for file with no constraint comments, got %d", len(cs.Constraints))
+	}
+}
+
+// TestParseEdgeCase_MalformedConstraints tests parsing malformed constraint syntax
+// NOTE: The parser currently accepts some malformed constraints and stores
+// them with incomplete fields. This is documented behavior - the solver
+// will handle these gracefully by skipping constraints it can't process.
+func TestParseEdgeCase_MalformedConstraints(t *testing.T) {
+	tests := []struct {
+		name        string
+		src         string
+		expectParse bool // whether the file should parse (not whether constraints are valid)
+	}{
+		{
+			name: "missing operator - parsed but incomplete",
+			src: `package test
+// requires: x 0
+func foo(x int) {}
+`,
+			expectParse: true, // File parses, constraint is incomplete
+		},
+		{
+			name: "missing value - parsed but incomplete",
+			src: `package test
+// requires: x >
+func foo(x int) {}
+`,
+			expectParse: true, // File parses, constraint is incomplete
+		},
+		{
+			name: "missing variable - parsed but incomplete",
+			src: `package test
+// requires: > 0
+func foo(x int) {}
+`,
+			expectParse: true, // File parses, constraint is incomplete
+		},
+		{
+			name: "empty constraint",
+			src: `package test
+// requires:
+func foo(x int) {}
+`,
+			expectParse: true, // File parses, empty constraint ignored
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cs, err := Parse("test.go", []byte(tt.src))
+			if tt.expectParse {
+				if err != nil {
+					t.Errorf("expected file to parse, got error: %v", err)
+				}
+			} else {
+				if err == nil {
+					t.Errorf("expected parse error for malformed input")
+				}
+			}
+			_ = cs // Constraints may be incomplete but file parses
+		})
+	}
+}
+
+// TestParseEdgeCase_ValidOperators tests all valid operators are parsed
+func TestParseEdgeCase_ValidOperators(t *testing.T) {
+	operators := []string{">", "<", ">=", "<=", "==", "!="}
+
+	for _, op := range operators {
+		t.Run("operator_"+op, func(t *testing.T) {
+			src := `package test
+// requires: x ` + op + ` 0
+func foo(x int) {}
+`
+			cs, err := Parse("test.go", []byte(src))
+			if err != nil {
+				t.Fatalf("Parse failed for operator %s: %v", op, err)
+			}
+			if len(cs.Constraints) != 1 {
+				t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+			}
+			if cs.Constraints[0].Operator != op {
+				t.Errorf("expected operator %s, got %s", op, cs.Constraints[0].Operator)
+			}
+		})
+	}
+}
+
+// TestParseEdgeCase_NilConstraint tests nil constraint value
+func TestParseEdgeCase_NilConstraint(t *testing.T) {
+	src := `package test
+
+// requires: ptr != nil
+func foo(ptr *int) {}
+`
+	cs, err := Parse("test.go", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if len(cs.Constraints) != 1 {
+		t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+	}
+
+	c := cs.Constraints[0]
+	if c.Variable != "ptr" {
+		t.Errorf("expected variable 'ptr', got %q", c.Variable)
+	}
+	if c.Operator != "!=" {
+		t.Errorf("expected operator '!=', got %q", c.Operator)
+	}
+	if c.Value != "nil" {
+		t.Errorf("expected value 'nil', got %q", c.Value)
+	}
+}
+
+// TestParseEdgeCase_StringConstraint tests string constraint value
+func TestParseEdgeCase_StringConstraint(t *testing.T) {
+	src := `package test
+
+// requires: name != ""
+func foo(name string) {}
+`
+	cs, err := Parse("test.go", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if len(cs.Constraints) != 1 {
+		t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+	}
+
+	c := cs.Constraints[0]
+	if c.Variable != "name" {
+		t.Errorf("expected variable 'name', got %q", c.Variable)
+	}
+	if c.Value != `""` {
+		t.Errorf("expected value '\"\"', got %q", c.Value)
+	}
+}
+
+// TestParseEdgeCase_NegativeNumber tests negative number constraint value
+func TestParseEdgeCase_NegativeNumber(t *testing.T) {
+	src := `package test
+
+// requires: x > -10
+func foo(x int) {}
+`
+	cs, err := Parse("test.go", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if len(cs.Constraints) != 1 {
+		t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+	}
+
+	c := cs.Constraints[0]
+	if c.Value != "-10" {
+		t.Errorf("expected value '-10', got %q", c.Value)
+	}
+}
+
+// TestParseEdgeCase_FloatConstraint tests float constraint value
+func TestParseEdgeCase_FloatConstraint(t *testing.T) {
+	src := `package test
+
+// requires: x > 3.14
+func foo(x float64) {}
+`
+	cs, err := Parse("test.go", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if len(cs.Constraints) != 1 {
+		t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+	}
+
+	c := cs.Constraints[0]
+	if c.Value != "3.14" {
+		t.Errorf("expected value '3.14', got %q", c.Value)
+	}
+}
+
+// TestParseEdgeCase_LenConstraint tests len() function in constraint
+func TestParseEdgeCase_LenConstraint(t *testing.T) {
+	src := `package test
+
+// requires: len(s) > 0
+func foo(s string) {}
+`
+	cs, err := Parse("test.go", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if len(cs.Constraints) != 1 {
+		t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+	}
+
+	c := cs.Constraints[0]
+	if c.Variable != "len(s)" {
+		t.Errorf("expected variable 'len(s)', got %q", c.Variable)
+	}
+}
+
+// TestParseEdgeCase_MultipleKinds tests different constraint kinds
+func TestParseEdgeCase_MultipleKinds(t *testing.T) {
+	src := `package test
+
+// requires: x > 0
+// returns: result > 0
+func foo(x int) int {
+	// assumes: x < 100
+	return x
+}
+`
+	cs, err := Parse("test.go", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	kinds := make(map[string]int)
+	for _, c := range cs.Constraints {
+		kinds[c.Kind]++
+	}
+
+	if kinds["requires"] != 1 {
+		t.Errorf("expected 1 requires, got %d", kinds["requires"])
+	}
+	if kinds["returns"] != 1 {
+		t.Errorf("expected 1 returns, got %d", kinds["returns"])
+	}
+	if kinds["assumes"] != 1 {
+		t.Errorf("expected 1 assumes, got %d", kinds["assumes"])
+	}
+}
+
+// TestParseEdgeCase_OrConstraint tests OR constraint
+func TestParseEdgeCase_OrConstraint(t *testing.T) {
+	src := `package test
+
+// requires: x == 0 || x > 10
+func foo(x int) {}
+`
+	cs, err := Parse("test.go", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if len(cs.Constraints) != 1 {
+		t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+	}
+
+	c := cs.Constraints[0]
+	if c.Logic != "||" {
+		t.Errorf("expected logic '||', got %q", c.Logic)
+	}
+	if len(c.Children) != 2 {
+		t.Errorf("expected 2 children, got %d", len(c.Children))
+	}
+}
+
+// TestParseEdgeCase_WhitespaceVariations tests various whitespace patterns
+func TestParseEdgeCase_WhitespaceVariations(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "extra spaces",
+			src: `package test
+// requires:   x   >   0
+func foo(x int) {}
+`,
+		},
+		{
+			name: "tabs",
+			src: `package test
+// requires:	x	>	0
+func foo(x int) {}
+`,
+		},
+		{
+			name: "no space after colon",
+			src: `package test
+// requires:x > 0
+func foo(x int) {}
+`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cs, err := Parse("test.go", []byte(tt.src))
+			if err != nil {
+				t.Fatalf("Parse failed: %v", err)
+			}
+			if len(cs.Constraints) != 1 {
+				t.Errorf("expected 1 constraint, got %d", len(cs.Constraints))
+			}
+		})
+	}
+}
+
+// TestParseEdgeCase_BlockComments tests block comment style constraints
+func TestParseEdgeCase_BlockComments(t *testing.T) {
+	src := `package test
+
+/* requires: x > 0 */
+func foo(x int) {}
+`
+	cs, err := Parse("test.go", []byte(src))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	if len(cs.Constraints) != 1 {
+		t.Errorf("expected 1 constraint from block comment, got %d", len(cs.Constraints))
+	}
+}
