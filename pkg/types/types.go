@@ -24,6 +24,9 @@ type Diagnostic struct {
 	Line       int
 	Column     int
 	Constraint Constraint // The constraint that caused this
+	Suggestion string     // Optional fix suggestion for warnings (empty for errors)
+	FuncName   string     // Name of the function being called (for call site errors)
+	CallExpr   string     // String representation of the call expression, e.g. "Process(value)"
 }
 
 // ConstraintSet contains all constraints from a single file.

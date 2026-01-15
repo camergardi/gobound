@@ -14,6 +14,8 @@ type jsonDiagnostic struct {
 	Level      string         `json:"level"`
 	Message    string         `json:"message"`
 	Constraint jsonConstraint `json:"constraint"`
+	FuncName   string         `json:"func_name,omitempty"`
+	CallExpr   string         `json:"call_expr,omitempty"`
 }
 
 // jsonConstraint is the JSON representation of a constraint.
@@ -45,6 +47,8 @@ func FormatJSON(diagnostics []types.Diagnostic) ([]byte, error) {
 				Raw:  d.Constraint.Raw,
 				Kind: d.Constraint.Kind,
 			},
+			FuncName: d.FuncName,
+			CallExpr: d.CallExpr,
 		}
 	}
 

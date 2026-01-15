@@ -12,17 +12,20 @@ import (
 
 // FuncConstraints holds the constraints for a function.
 type FuncConstraints struct {
-	Name        string             // Function name
-	Requires    []types.Constraint // requires constraints by parameter name
-	Returns     []types.Constraint // returns constraints
-	ParamNames  []string           // Parameter names in order
-	ReturnNames []string           // Return value names in order (may be empty for unnamed returns)
+	Name         string             // Function name
+	Requires     []types.Constraint // requires constraints by parameter name
+	Returns      []types.Constraint // returns constraints
+	ParamNames   []string           // Parameter names in order
+	ReturnNames  []string           // Return value names in order (may be empty for unnamed returns)
+	ReceiverName string             // Receiver name for methods (empty for functions)
+	ReceiverType string             // Receiver type for methods (empty for functions)
 }
 
 // CallSite represents a function call and its arguments.
 type CallSite struct {
 	FuncName string   // Name of the called function
 	Args     []string // String representation of arguments
+	Receiver string   // Receiver expression for method calls (e.g., "ctx" from "ctx.Method()")
 	File     string
 	Line     int
 	Column   int
@@ -41,12 +44,20 @@ func CheckCallSite(call CallSite, funcConstraints FuncConstraints, ctx *Context)
 		return nil // No constraints to check
 	}
 
+	// Build the call expression string for diagnostics, e.g. "Process(value)"
+	callExpr := buildCallExpr(call.FuncName, call.Args)
+
 	// Map parameter names to argument positions
 	paramToArg := make(map[string]string)
 	for i, paramName := range funcConstraints.ParamNames {
 		if i < len(call.Args) {
 			paramToArg[paramName] = call.Args[i]
 		}
+	}
+
+	// For method calls, also map the receiver name to the receiver expression
+	if funcConstraints.ReceiverName != "" && call.Receiver != "" {
+		paramToArg[funcConstraints.ReceiverName] = call.Receiver
 	}
 
 	// Check each requires constraint
@@ -73,6 +84,8 @@ func CheckCallSite(call CallSite, funcConstraints FuncConstraints, ctx *Context)
 						Line:       call.Line,
 						Column:     call.Column,
 						Constraint: constraint,
+						FuncName:   call.FuncName,
+						CallExpr:   callExpr,
 					})
 				case Unknown:
 					diagnostics = append(diagnostics, types.Diagnostic{
@@ -82,6 +95,9 @@ func CheckCallSite(call CallSite, funcConstraints FuncConstraints, ctx *Context)
 						Line:       call.Line,
 						Column:     call.Column,
 						Constraint: constraint,
+						Suggestion: GenerateSuggestion(constraint, call.Line),
+						FuncName:   call.FuncName,
+						CallExpr:   callExpr,
 					})
 				// Satisfied - no diagnostic needed
 				}
@@ -102,6 +118,8 @@ func CheckCallSite(call CallSite, funcConstraints FuncConstraints, ctx *Context)
 				Line:       call.Line,
 				Column:     call.Column,
 				Constraint: constraint,
+				FuncName:   call.FuncName,
+				CallExpr:   callExpr,
 			})
 		case Unknown:
 			diagnostics = append(diagnostics, types.Diagnostic{
@@ -111,12 +129,20 @@ func CheckCallSite(call CallSite, funcConstraints FuncConstraints, ctx *Context)
 				Line:       call.Line,
 				Column:     call.Column,
 				Constraint: constraint,
+				Suggestion: GenerateSuggestion(constraint, call.Line),
+				FuncName:   call.FuncName,
+				CallExpr:   callExpr,
 			})
 		// Satisfied - no diagnostic needed
 		}
 	}
 
 	return diagnostics
+}
+
+// buildCallExpr builds a string representation of a function call, e.g. "Process(value)".
+func buildCallExpr(funcName string, args []string) string {
+	return fmt.Sprintf("%s(%s)", funcName, strings.Join(args, ", "))
 }
 
 // checkArgument checks if an argument satisfies a constraint.
@@ -432,9 +458,13 @@ func ExtractCallSites(filename string, src []byte) ([]CallSite, error) {
 			args = append(args, exprToString(arg, src))
 		}
 
+		// Extract receiver for method calls (e.g., "ctx" from "ctx.Method()")
+		receiver := extractReceiver(call.Fun, src)
+
 		callSites = append(callSites, CallSite{
 			FuncName: funcName,
 			Args:     args,
+			Receiver: receiver,
 			File:     filename,
 			Line:     pos.Line,
 			Column:   pos.Column,
@@ -454,6 +484,19 @@ func extractFuncName(expr ast.Expr) string {
 	case *ast.SelectorExpr:
 		// For method calls like obj.Method(), return Method
 		return e.Sel.Name
+	default:
+		return ""
+	}
+}
+
+// extractReceiver extracts the receiver expression from a method call.
+// For example, "ctx.Method()" returns "ctx", "obj.field.Method()" returns "obj.field".
+// Returns empty string for non-method calls.
+func extractReceiver(expr ast.Expr, src []byte) string {
+	switch e := expr.(type) {
+	case *ast.SelectorExpr:
+		// For method calls like obj.Method(), return the receiver expression
+		return exprToString(e.X, src)
 	default:
 		return ""
 	}
@@ -484,9 +527,11 @@ func BuildFuncConstraintsMap(sets []*types.ConstraintSet, filename string, src [
 		return nil, err
 	}
 
-	// First, collect all function declarations and their parameter/return names
+	// First, collect all function declarations and their parameter/return/receiver names
 	funcParams := make(map[string][]string)
 	funcReturns := make(map[string][]string)
+	funcReceiverName := make(map[string]string) // function name -> receiver name
+	funcReceiverType := make(map[string]string) // function name -> receiver type
 	ast.Inspect(file, func(n ast.Node) bool {
 		fn, ok := n.(*ast.FuncDecl)
 		if !ok {
@@ -518,6 +563,17 @@ func BuildFuncConstraintsMap(sets []*types.ConstraintSet, filename string, src [
 			}
 		}
 		funcReturns[fn.Name.Name] = returns
+
+		// Collect receiver name and type for methods
+		if fn.Recv != nil && len(fn.Recv.List) > 0 {
+			recv := fn.Recv.List[0]
+			// Get receiver name
+			if len(recv.Names) > 0 {
+				funcReceiverName[fn.Name.Name] = recv.Names[0].Name
+			}
+			// Get receiver type
+			funcReceiverType[fn.Name.Name] = exprToString(recv.Type, src)
+		}
 		return true
 	})
 
@@ -553,9 +609,11 @@ func BuildFuncConstraintsMap(sets []*types.ConstraintSet, filename string, src [
 			fc, exists := result[funcName]
 			if !exists {
 				fc = FuncConstraints{
-					Name:        funcName,
-					ParamNames:  funcParams[funcName],
-					ReturnNames: funcReturns[funcName],
+					Name:         funcName,
+					ParamNames:   funcParams[funcName],
+					ReturnNames:  funcReturns[funcName],
+					ReceiverName: funcReceiverName[funcName],
+					ReceiverType: funcReceiverType[funcName],
 				}
 			}
 
@@ -590,4 +648,11 @@ func findFunctionForConstraint(constraintLine int, funcLines map[string]int) str
 	}
 
 	return bestFunc
+}
+
+// GenerateSuggestion generates a fix suggestion for a "cannot prove" warning.
+// Returns an empty string for errors (which require code changes, not assumptions).
+func GenerateSuggestion(constraint types.Constraint, line int) string {
+	// Generate a suggestion for the assumes comment
+	return fmt.Sprintf("add '// assumes: %s' before line %d if you've validated this elsewhere", constraint.Raw, line)
 }

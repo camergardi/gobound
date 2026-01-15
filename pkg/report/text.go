@@ -70,7 +70,9 @@ func formatSourceContext(filePath string, line, column int) string {
 //	{file}:{line}:{column}: {level}: {message}
 //	    {source line}
 //	    {pointer}
-//	  note: constraint defined at {constraint_file}:{constraint_line}
+//	  in call to: {function}({args})
+//	  note: constraint '{constraint}' defined at {constraint_file}:{constraint_line}
+//	  suggestion: {suggestion text} (warnings only)
 //
 // Diagnostics are sorted by file, then line number.
 // Empty output for no diagnostics.
@@ -122,6 +124,12 @@ func FormatText(diagnostics []types.Diagnostic) string {
 			output = append(output, context)
 		}
 
+		// Add "in call to:" line showing the function being called
+		if d.CallExpr != "" {
+			callLine := fmt.Sprintf("  in call to: %s", d.CallExpr)
+			output = append(output, callLine)
+		}
+
 		// Add note about where the constraint is defined (if different from call site)
 		if d.Constraint.File != "" && d.Constraint.Line > 0 {
 			constraintFile := d.Constraint.File
@@ -141,6 +149,12 @@ func FormatText(diagnostics []types.Diagnostic) string {
 				)
 				output = append(output, note)
 			}
+		}
+
+		// Add suggestion for warnings (not errors - those require code changes)
+		if d.Suggestion != "" && d.Level == "warning" {
+			suggestion := fmt.Sprintf("  suggestion: %s", d.Suggestion)
+			output = append(output, suggestion)
 		}
 	}
 

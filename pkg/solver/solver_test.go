@@ -4303,3 +4303,478 @@ func TestCheckReturnStmt_ConditionalConstraints(t *testing.T) {
 		}
 	})
 }
+
+// =============================================================================
+// SUGGESTION GENERATION TESTS
+// =============================================================================
+
+func TestGenerateSuggestion(t *testing.T) {
+	tests := []struct {
+		name           string
+		constraint     types.Constraint
+		line           int
+		wantContains   []string
+		wantNotContain []string
+	}{
+		{
+			name: "numeric constraint suggestion",
+			constraint: types.Constraint{
+				Raw:      "x > 0",
+				Variable: "x",
+				Operator: ">",
+				Value:    "0",
+			},
+			line: 10,
+			wantContains: []string{
+				"// assumes: x > 0",
+				"line 10",
+			},
+		},
+		{
+			name: "nil check constraint suggestion",
+			constraint: types.Constraint{
+				Raw:      "ptr != nil",
+				Variable: "ptr",
+				Operator: "!=",
+				Value:    "nil",
+			},
+			line: 25,
+			wantContains: []string{
+				"// assumes: ptr != nil",
+				"line 25",
+			},
+		},
+		{
+			name: "length constraint suggestion",
+			constraint: types.Constraint{
+				Raw:      "len(s) > 0",
+				Variable: "len(s)",
+				Operator: ">",
+				Value:    "0",
+			},
+			line: 42,
+			wantContains: []string{
+				"// assumes: len(s) > 0",
+				"line 42",
+			},
+		},
+		{
+			name: "string non-empty constraint suggestion",
+			constraint: types.Constraint{
+				Raw:      `s != ""`,
+				Variable: "s",
+				Operator: "!=",
+				Value:    `""`,
+			},
+			line: 15,
+			wantContains: []string{
+				`// assumes: s != ""`,
+				"line 15",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := GenerateSuggestion(tt.constraint, tt.line)
+
+			for _, want := range tt.wantContains {
+				if !contains(result, want) {
+					t.Errorf("GenerateSuggestion() = %q, want to contain %q", result, want)
+				}
+			}
+
+			for _, notWant := range tt.wantNotContain {
+				if contains(result, notWant) {
+					t.Errorf("GenerateSuggestion() = %q, should not contain %q", result, notWant)
+				}
+			}
+		})
+	}
+}
+
+// contains checks if s contains substr
+func contains(s, substr string) bool {
+	return len(s) >= len(substr) && (s == substr || len(substr) == 0 ||
+		(len(s) > 0 && len(substr) > 0 && findSubstring(s, substr)))
+}
+
+func findSubstring(s, substr string) bool {
+	for i := 0; i <= len(s)-len(substr); i++ {
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCheckCallSite_WarningsIncludeSuggestions(t *testing.T) {
+	// Test that warnings from CheckCallSite include suggestions
+	call := CallSite{
+		FuncName: "Process",
+		Args:     []string{"unknownVar"},
+		File:     "caller.go",
+		Line:     10,
+		Column:   5,
+	}
+
+	fc := FuncConstraints{
+		Name:       "Process",
+		ParamNames: []string{"x"},
+		Requires: []types.Constraint{
+			{
+				Raw:      "x > 0",
+				Variable: "x",
+				Operator: ">",
+				Value:    "0",
+				Kind:     "requires",
+			},
+		},
+	}
+
+	ctx := NewContext()
+	diags := CheckCallSite(call, fc, ctx)
+
+	if len(diags) != 1 {
+		t.Fatalf("expected 1 diagnostic, got %d", len(diags))
+	}
+
+	d := diags[0]
+
+	// Should be a warning (cannot prove)
+	if d.Level != "warning" {
+		t.Errorf("expected warning level, got %s", d.Level)
+	}
+
+	// Should have a suggestion
+	if d.Suggestion == "" {
+		t.Error("expected non-empty suggestion for warning")
+	}
+
+	// Suggestion should include the constraint
+	if !contains(d.Suggestion, "x > 0") {
+		t.Errorf("suggestion should include constraint text, got %q", d.Suggestion)
+	}
+
+	// Suggestion should include line number
+	if !contains(d.Suggestion, "10") {
+		t.Errorf("suggestion should include line number, got %q", d.Suggestion)
+	}
+}
+
+func TestCheckCallSite_ErrorsHaveNoSuggestion(t *testing.T) {
+	// Test that errors (violations) do NOT include suggestions
+	call := CallSite{
+		FuncName: "Process",
+		Args:     []string{"-1"}, // Literal violation
+		File:     "caller.go",
+		Line:     10,
+		Column:   5,
+	}
+
+	fc := FuncConstraints{
+		Name:       "Process",
+		ParamNames: []string{"x"},
+		Requires: []types.Constraint{
+			{
+				Raw:      "x > 0",
+				Variable: "x",
+				Operator: ">",
+				Value:    "0",
+				Kind:     "requires",
+			},
+		},
+	}
+
+	ctx := NewContext()
+	diags := CheckCallSite(call, fc, ctx)
+
+	if len(diags) != 1 {
+		t.Fatalf("expected 1 diagnostic, got %d", len(diags))
+	}
+
+	d := diags[0]
+
+	// Should be an error (violation)
+	if d.Level != "error" {
+		t.Errorf("expected error level, got %s", d.Level)
+	}
+
+	// Errors should NOT have suggestions (code needs to change)
+	if d.Suggestion != "" {
+		t.Errorf("errors should not have suggestions, got %q", d.Suggestion)
+	}
+}
+
+// =============================================================================
+// CALL CHAIN TESTS (Task 4.2: Better Error Messages with Call Chain)
+// =============================================================================
+
+func TestCheckCallSite_DiagnosticsIncludeCallInfo(t *testing.T) {
+	// Test that diagnostics include FuncName and CallExpr for call chain display
+	t.Run("error diagnostic includes call info", func(t *testing.T) {
+		call := CallSite{
+			FuncName: "Process",
+			Args:     []string{"value"},
+			File:     "caller.go",
+			Line:     5,
+			Column:   10,
+		}
+		fc := FuncConstraints{
+			Name:       "Process",
+			ParamNames: []string{"x"},
+			Requires: []types.Constraint{
+				{
+					Raw:      "x > 0",
+					Variable: "x",
+					Operator: ">",
+					Value:    "0",
+					Kind:     "requires",
+					File:     "api.go",
+					Line:     10,
+				},
+			},
+		}
+
+		ctx := NewContext()
+		// value is unknown, so this will produce a warning
+		diags := CheckCallSite(call, fc, ctx)
+
+		if len(diags) != 1 {
+			t.Fatalf("expected 1 diagnostic, got %d", len(diags))
+		}
+
+		d := diags[0]
+
+		// Should have FuncName
+		if d.FuncName != "Process" {
+			t.Errorf("expected FuncName 'Process', got %q", d.FuncName)
+		}
+
+		// Should have CallExpr
+		if d.CallExpr != "Process(value)" {
+			t.Errorf("expected CallExpr 'Process(value)', got %q", d.CallExpr)
+		}
+	})
+
+	t.Run("error diagnostic with multiple args includes full call expression", func(t *testing.T) {
+		call := CallSite{
+			FuncName: "ProcessMultiple",
+			Args:     []string{"-1", "\"hello\"", "ctx"},
+			File:     "caller.go",
+			Line:     5,
+			Column:   10,
+		}
+		fc := FuncConstraints{
+			Name:       "ProcessMultiple",
+			ParamNames: []string{"x", "msg", "ctx"},
+			Requires: []types.Constraint{
+				{
+					Raw:      "x > 0",
+					Variable: "x",
+					Operator: ">",
+					Value:    "0",
+					Kind:     "requires",
+				},
+			},
+		}
+
+		ctx := NewContext()
+		diags := CheckCallSite(call, fc, ctx)
+
+		if len(diags) != 1 {
+			t.Fatalf("expected 1 diagnostic, got %d", len(diags))
+		}
+
+		d := diags[0]
+
+		// Should have full call expression with all args
+		expectedCallExpr := "ProcessMultiple(-1, \"hello\", ctx)"
+		if d.CallExpr != expectedCallExpr {
+			t.Errorf("expected CallExpr %q, got %q", expectedCallExpr, d.CallExpr)
+		}
+	})
+
+	t.Run("violation error includes call info", func(t *testing.T) {
+		call := CallSite{
+			FuncName: "Process",
+			Args:     []string{"-5"}, // Literal violation
+			File:     "caller.go",
+			Line:     5,
+			Column:   10,
+		}
+		fc := FuncConstraints{
+			Name:       "Process",
+			ParamNames: []string{"x"},
+			Requires: []types.Constraint{
+				{
+					Raw:      "x > 0",
+					Variable: "x",
+					Operator: ">",
+					Value:    "0",
+					Kind:     "requires",
+					File:     "api.go",
+					Line:     10,
+				},
+			},
+		}
+
+		ctx := NewContext()
+		diags := CheckCallSite(call, fc, ctx)
+
+		if len(diags) != 1 {
+			t.Fatalf("expected 1 diagnostic, got %d", len(diags))
+		}
+
+		d := diags[0]
+
+		// Should be an error
+		if d.Level != "error" {
+			t.Errorf("expected level 'error', got %q", d.Level)
+		}
+
+		// Should have FuncName
+		if d.FuncName != "Process" {
+			t.Errorf("expected FuncName 'Process', got %q", d.FuncName)
+		}
+
+		// Should have CallExpr
+		if d.CallExpr != "Process(-5)" {
+			t.Errorf("expected CallExpr 'Process(-5)', got %q", d.CallExpr)
+		}
+	})
+}
+
+func TestBuildCallExpr(t *testing.T) {
+	tests := []struct {
+		name     string
+		funcName string
+		args     []string
+		expected string
+	}{
+		{
+			name:     "single arg",
+			funcName: "Process",
+			args:     []string{"value"},
+			expected: "Process(value)",
+		},
+		{
+			name:     "multiple args",
+			funcName: "Process",
+			args:     []string{"x", "y", "z"},
+			expected: "Process(x, y, z)",
+		},
+		{
+			name:     "no args",
+			funcName: "Process",
+			args:     []string{},
+			expected: "Process()",
+		},
+		{
+			name:     "complex args",
+			funcName: "ProcessData",
+			args:     []string{"-1", "\"hello world\"", "ctx.Value()"},
+			expected: "ProcessData(-1, \"hello world\", ctx.Value())",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := buildCallExpr(tt.funcName, tt.args)
+			if result != tt.expected {
+				t.Errorf("buildCallExpr(%q, %v) = %q, want %q", tt.funcName, tt.args, result, tt.expected)
+			}
+		})
+	}
+}
+
+func TestCheckReturnStmt_WarningsIncludeSuggestions(t *testing.T) {
+	// Test that warnings from CheckReturnStmt include suggestions
+	ret := ReturnStmt{
+		FuncName: "GetValue",
+		Values:   []string{"unknownVar"},
+		File:     "func.go",
+		Line:     20,
+		Column:   2,
+	}
+
+	fc := FuncConstraints{
+		Name: "GetValue",
+		Returns: []types.Constraint{
+			{
+				Raw:      "result != nil",
+				Variable: "result",
+				Operator: "!=",
+				Value:    "nil",
+				Kind:     "returns",
+			},
+		},
+	}
+
+	ctx := NewContext()
+	diags := CheckReturnStmt(ret, fc, ctx)
+
+	if len(diags) != 1 {
+		t.Fatalf("expected 1 diagnostic, got %d", len(diags))
+	}
+
+	d := diags[0]
+
+	// Should be a warning (cannot prove)
+	if d.Level != "warning" {
+		t.Errorf("expected warning level, got %s", d.Level)
+	}
+
+	// Should have a suggestion
+	if d.Suggestion == "" {
+		t.Error("expected non-empty suggestion for warning")
+	}
+
+	// Suggestion should include the constraint
+	if !contains(d.Suggestion, "result != nil") {
+		t.Errorf("suggestion should include constraint text, got %q", d.Suggestion)
+	}
+}
+
+func TestCheckReturnStmt_ErrorsHaveNoSuggestion(t *testing.T) {
+	// Test that errors (violations) do NOT include suggestions
+	ret := ReturnStmt{
+		FuncName: "GetValue",
+		Values:   []string{"nil"}, // Literal violation
+		File:     "func.go",
+		Line:     20,
+		Column:   2,
+	}
+
+	fc := FuncConstraints{
+		Name: "GetValue",
+		Returns: []types.Constraint{
+			{
+				Raw:      "result != nil",
+				Variable: "result",
+				Operator: "!=",
+				Value:    "nil",
+				Kind:     "returns",
+			},
+		},
+	}
+
+	ctx := NewContext()
+	diags := CheckReturnStmt(ret, fc, ctx)
+
+	if len(diags) != 1 {
+		t.Fatalf("expected 1 diagnostic, got %d", len(diags))
+	}
+
+	d := diags[0]
+
+	// Should be an error (violation)
+	if d.Level != "error" {
+		t.Errorf("expected error level, got %s", d.Level)
+	}
+
+	// Errors should NOT have suggestions (code needs to change)
+	if d.Suggestion != "" {
+		t.Errorf("errors should not have suggestions, got %q", d.Suggestion)
+	}
+}

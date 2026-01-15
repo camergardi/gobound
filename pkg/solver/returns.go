@@ -61,6 +61,7 @@ func CheckReturnStmt(ret ReturnStmt, funcConstraints FuncConstraints, ctx *Conte
 				Line:       ret.Line,
 				Column:     ret.Column,
 				Constraint: constraint,
+				Suggestion: GenerateSuggestion(constraint, ret.Line),
 			})
 			continue
 		}
@@ -86,6 +87,7 @@ func CheckReturnStmt(ret ReturnStmt, funcConstraints FuncConstraints, ctx *Conte
 				Line:       ret.Line,
 				Column:     ret.Column,
 				Constraint: constraint,
+				Suggestion: GenerateSuggestion(constraint, ret.Line),
 			})
 		// Satisfied - no diagnostic needed
 		}
