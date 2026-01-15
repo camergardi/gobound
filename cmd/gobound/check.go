@@ -91,9 +91,7 @@ func (c *checkCmd) run(args []string) int {
 		// Parse ignore directives
 		ignores, err := parser.ParseIgnoreDirectives(file, src)
 		if err == nil {
-			for _, ignore := range ignores {
-				ignoreMap.Add(ignore)
-			}
+			processIgnoreDirectives(file, ignores, ignoreMap)
 		}
 
 		cs, err := parser.Parse(file, src)
@@ -279,4 +277,65 @@ Exit codes:
   0  No errors or warnings
   1  Warnings only (no errors)
   2  Errors (with or without warnings)`)
+}
+
+// processIgnoreDirectives processes parsed ignore directives and updates the IgnoreMap.
+// Handles file ignores, range ignores (ignore-next N), and block ignores.
+//
+// requires: file != ""
+// requires: ignoreMap != nil
+func processIgnoreDirectives(file string, directives []parser.IgnoreDirective, ignoreMap *parser.IgnoreMap) {
+	// Track block starts for pairing with ends
+	var blockStarts []int
+
+	for _, d := range directives {
+		switch d.Kind {
+		case "file":
+			// Mark entire file as ignored
+			ignoreMap.AddFileIgnore(file)
+
+		case "next":
+			// ignore-next N: ignore lines [directive.Line+1, directive.Line+N]
+			if d.N > 0 {
+				ignoreMap.AddRangeIgnore(parser.RangeIgnore{
+					File:      file,
+					StartLine: d.Line + 1,
+					EndLine:   d.Line + d.N,
+				})
+			}
+
+		case "block-start":
+			// Track the start line for later pairing
+			blockStarts = append(blockStarts, d.Line)
+
+		case "block-end":
+			// Pair with the most recent unmatched block-start
+			if len(blockStarts) > 0 {
+				startLine := blockStarts[len(blockStarts)-1]
+				blockStarts = blockStarts[:len(blockStarts)-1]
+				ignoreMap.AddRangeIgnore(parser.RangeIgnore{
+					File:      file,
+					StartLine: startLine,
+					EndLine:   d.Line,
+				})
+			}
+			// If no matching start, ignore (graceful handling)
+
+		default:
+			// Standard line ignore (all, uncertain) - add to the map
+			ignoreMap.Add(d)
+		}
+	}
+
+	// Handle unclosed blocks gracefully: ignore to end of file (use a very large line number)
+	// We don't crash, but we could log a warning if desired
+	for _, startLine := range blockStarts {
+		// Unclosed block: ignore from start to a very large line number
+		// Using MaxInt would be overkill; 999999 should cover any reasonable file
+		ignoreMap.AddRangeIgnore(parser.RangeIgnore{
+			File:      file,
+			StartLine: startLine,
+			EndLine:   999999, // Effectively "end of file"
+		})
+	}
 }

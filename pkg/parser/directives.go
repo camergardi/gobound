@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -13,26 +15,52 @@ type FileDirectives struct {
 }
 
 // IgnoreDirective represents a gobound:ignore directive.
+// Kind values:
+//   - "all": ignore all diagnostics on the next line
+//   - "uncertain": ignore uncertain/warning diagnostics on the next line
+//   - "file": ignore all diagnostics in the entire file
+//   - "next": ignore diagnostics on the next N lines
+//   - "block-start": marks the start of an ignored block
+//   - "block-end": marks the end of an ignored block
 type IgnoreDirective struct {
 	Line  int    // Line number where the ignore directive appears
-	Kind  string // "all", "uncertain", or empty (same as "uncertain")
+	Kind  string // "all", "uncertain", "file", "next", "block-start", "block-end"
 	File  string // Source file
+	N     int    // For "next" kind: number of lines to ignore
+}
+
+// RangeIgnore represents a range of lines to ignore in a file.
+// Used for ignore-next N and ignore-block start/end directives.
+type RangeIgnore struct {
+	File      string
+	StartLine int
+	EndLine   int
 }
 
 // IgnoreMap holds ignore directives indexed by file and line.
 type IgnoreMap struct {
 	// byFile maps filename -> line -> IgnoreDirective
 	byFile map[string]map[int]IgnoreDirective
+	// ignoredFiles tracks files that are entirely ignored via ignore-file
+	ignoredFiles map[string]bool
+	// rangeIgnores holds ranges of lines to ignore per file
+	rangeIgnores map[string][]RangeIgnore
 }
 
 // NewIgnoreMap creates a new IgnoreMap.
+//
+// returns: m != nil
 func NewIgnoreMap() *IgnoreMap {
 	return &IgnoreMap{
-		byFile: make(map[string]map[int]IgnoreDirective),
+		byFile:       make(map[string]map[int]IgnoreDirective),
+		ignoredFiles: make(map[string]bool),
+		rangeIgnores: make(map[string][]RangeIgnore),
 	}
 }
 
 // Add adds an ignore directive.
+//
+// requires: m != nil
 func (m *IgnoreMap) Add(dir IgnoreDirective) {
 	if m.byFile[dir.File] == nil {
 		m.byFile[dir.File] = make(map[int]IgnoreDirective)
@@ -40,8 +68,51 @@ func (m *IgnoreMap) Add(dir IgnoreDirective) {
 	m.byFile[dir.File][dir.Line] = dir
 }
 
+// AddFileIgnore marks a file as entirely ignored.
+//
+// requires: m != nil
+// requires: file != ""
+func (m *IgnoreMap) AddFileIgnore(file string) {
+	m.ignoredFiles[file] = true
+}
+
+// AddRangeIgnore adds a range of lines to ignore in a file.
+//
+// requires: m != nil
+// requires: r.File != ""
+// requires: r.StartLine > 0
+// requires: r.EndLine >= r.StartLine
+func (m *IgnoreMap) AddRangeIgnore(r RangeIgnore) {
+	m.rangeIgnores[r.File] = append(m.rangeIgnores[r.File], r)
+}
+
+// IsFileIgnored checks if an entire file should be ignored.
+//
+// requires: m != nil
+func (m *IgnoreMap) IsFileIgnored(file string) bool {
+	return m.ignoredFiles[file]
+}
+
+// IsLineInIgnoredRange checks if a line is within an ignored range.
+//
+// requires: m != nil
+func (m *IgnoreMap) IsLineInIgnoredRange(file string, line int) bool {
+	ranges, ok := m.rangeIgnores[file]
+	if !ok {
+		return false
+	}
+	for _, r := range ranges {
+		if line >= r.StartLine && line <= r.EndLine {
+			return true
+		}
+	}
+	return false
+}
+
 // GetIgnoreForLine checks if there's an ignore directive for a specific line.
 // It checks the line itself and the line immediately before (for inline ignores).
+//
+// requires: m != nil
 func (m *IgnoreMap) GetIgnoreForLine(file string, line int) (IgnoreDirective, bool) {
 	fileIgnores, ok := m.byFile[file]
 	if !ok {
@@ -62,7 +133,21 @@ func (m *IgnoreMap) GetIgnoreForLine(file string, line int) (IgnoreDirective, bo
 }
 
 // ShouldIgnore checks if a diagnostic should be ignored based on the ignore directives.
+// It checks in order: file ignore, range ignore, then per-line ignore.
+//
+// requires: m != nil
 func (m *IgnoreMap) ShouldIgnore(file string, line int, level string) bool {
+	// Check if entire file is ignored
+	if m.IsFileIgnored(file) {
+		return true
+	}
+
+	// Check if line is in an ignored range
+	if m.IsLineInIgnoredRange(file, line) {
+		return true
+	}
+
+	// Check per-line ignore directive
 	dir, found := m.GetIgnoreForLine(file, line)
 	if !found {
 		return false
@@ -174,7 +259,19 @@ func GetAllFileDirectives(file *ast.File, fset *token.FileSet) *FileDirectives {
 	return directives
 }
 
+// ignoreNextRegex matches "gobound:ignore-next N" and extracts N
+var ignoreNextRegex = regexp.MustCompile(`^ignore-next\s+(\d+)`)
+
 // ParseIgnoreDirectives extracts all gobound:ignore directives from a file.
+// Supports the following directive types:
+//   - gobound:ignore           - ignore diagnostics on the next line (warnings only)
+//   - gobound:ignore all       - ignore all diagnostics on the next line
+//   - gobound:ignore-file      - ignore all diagnostics in this file (must be at top)
+//   - gobound:ignore-next N    - ignore diagnostics on the next N lines
+//   - gobound:ignore-block start/end - ignore block delimiters
+//
+// requires: filename != ""
+// requires: src != nil
 func ParseIgnoreDirectives(filename string, src []byte) ([]IgnoreDirective, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
@@ -184,7 +281,46 @@ func ParseIgnoreDirectives(filename string, src []byte) ([]IgnoreDirective, erro
 
 	var directives []IgnoreDirective
 
-	// Scan all comments for ignore directives
+	// First pass: check for ignore-file in top-of-file comments
+	// ignore-file must be at the top of the file (before package or in package comment)
+	for _, cg := range file.Comments {
+		// Only check comments before the package declaration
+		if cg.Pos() >= file.Package {
+			break
+		}
+		for _, comment := range cg.List {
+			text := strings.TrimPrefix(comment.Text, "//")
+			text = strings.TrimSpace(text)
+
+			if text == "gobound:ignore-file" {
+				pos := fset.Position(comment.Pos())
+				directives = append(directives, IgnoreDirective{
+					Line: pos.Line,
+					File: filename,
+					Kind: "file",
+				})
+			}
+		}
+	}
+
+	// Also check package doc comment for ignore-file
+	if file.Doc != nil {
+		for _, comment := range file.Doc.List {
+			text := strings.TrimPrefix(comment.Text, "//")
+			text = strings.TrimSpace(text)
+
+			if text == "gobound:ignore-file" {
+				pos := fset.Position(comment.Pos())
+				directives = append(directives, IgnoreDirective{
+					Line: pos.Line,
+					File: filename,
+					Kind: "file",
+				})
+			}
+		}
+	}
+
+	// Second pass: scan all comments for other ignore directives
 	for _, cg := range file.Comments {
 		for _, comment := range cg.List {
 			text := strings.TrimPrefix(comment.Text, "//")
@@ -200,8 +336,45 @@ func ParseIgnoreDirectives(filename string, src []byte) ([]IgnoreDirective, erro
 				File: filename,
 			}
 
-			// Parse the ignore kind (strip any trailing comment after " - ")
-			kindStr := strings.TrimPrefix(text, "gobound:ignore")
+			// Extract the directive type after "gobound:"
+			directiveStr := strings.TrimPrefix(text, "gobound:")
+			directiveStr = strings.TrimSpace(directiveStr)
+
+			// Check for ignore-file (already handled above, skip)
+			if directiveStr == "ignore-file" {
+				continue
+			}
+
+			// Check for ignore-next N
+			if strings.HasPrefix(directiveStr, "ignore-next") {
+				matches := ignoreNextRegex.FindStringSubmatch(directiveStr)
+				if len(matches) >= 2 {
+					n, err := strconv.Atoi(matches[1])
+					if err == nil && n > 0 {
+						directive.Kind = "next"
+						directive.N = n
+						directives = append(directives, directive)
+					}
+				}
+				continue
+			}
+
+			// Check for ignore-block start/end
+			if strings.HasPrefix(directiveStr, "ignore-block") {
+				blockType := strings.TrimPrefix(directiveStr, "ignore-block")
+				blockType = strings.TrimSpace(blockType)
+				if strings.HasPrefix(blockType, "start") {
+					directive.Kind = "block-start"
+					directives = append(directives, directive)
+				} else if strings.HasPrefix(blockType, "end") {
+					directive.Kind = "block-end"
+					directives = append(directives, directive)
+				}
+				continue
+			}
+
+			// Handle standard ignore directive
+			kindStr := strings.TrimPrefix(directiveStr, "ignore")
 			kindStr = strings.TrimSpace(kindStr)
 			// Handle "gobound:ignore all - some comment" format
 			if idx := strings.Index(kindStr, " -"); idx != -1 {

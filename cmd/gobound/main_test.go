@@ -453,3 +453,185 @@ func getVal() int { return 1 }
 		t.Errorf("expected no warnings with warn-level=off, got: %s", stdout)
 	}
 }
+
+// =============================================================================
+// BULK IGNORE DIRECTIVE TESTS
+// =============================================================================
+
+func TestCLI_IgnoreFile(t *testing.T) {
+	binPath := buildGobound(t)
+	tmpDir := t.TempDir()
+
+	// Create a file with violations that should be ignored via ignore-file
+	ignoredFile := filepath.Join(tmpDir, "ignored.go")
+	code := `// gobound:ignore-file
+package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+	needsPositive(-1) // violation that should be ignored
+	needsPositive(-2) // another violation
+}
+`
+	if err := os.WriteFile(ignoredFile, []byte(code), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, exitCode := runGobound(t, binPath, "check", ignoredFile)
+
+	// Should exit with code 0 (all violations ignored)
+	if exitCode != 0 {
+		t.Errorf("expected exit code 0 with ignore-file, got %d\nstdout: %s", exitCode, stdout)
+	}
+
+	// Should have no errors
+	if strings.Contains(stdout, "error:") {
+		t.Errorf("expected no errors with ignore-file, got: %s", stdout)
+	}
+}
+
+func TestCLI_IgnoreFileInPackageComment(t *testing.T) {
+	binPath := buildGobound(t)
+	tmpDir := t.TempDir()
+
+	// Create a file with ignore-file in the package doc comment
+	ignoredFile := filepath.Join(tmpDir, "ignored.go")
+	code := `// Package test contains test code.
+// gobound:ignore-file
+package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+	needsPositive(-1) // violation that should be ignored
+}
+`
+	if err := os.WriteFile(ignoredFile, []byte(code), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, exitCode := runGobound(t, binPath, "check", ignoredFile)
+
+	// Should exit with code 0 (all violations ignored)
+	if exitCode != 0 {
+		t.Errorf("expected exit code 0 with ignore-file in package comment, got %d\nstdout: %s", exitCode, stdout)
+	}
+}
+
+func TestCLI_IgnoreNext(t *testing.T) {
+	binPath := buildGobound(t)
+	tmpDir := t.TempDir()
+
+	// Create a file with ignore-next 2 directive
+	testFile := filepath.Join(tmpDir, "test.go")
+	code := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+	// gobound:ignore-next 2
+	needsPositive(-1) // line +1: ignored
+	needsPositive(-2) // line +2: ignored
+	needsPositive(-3) // line +3: NOT ignored
+}
+`
+	if err := os.WriteFile(testFile, []byte(code), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, exitCode := runGobound(t, binPath, "check", testFile)
+
+	// Should exit with code 2 (one error for line +3)
+	if exitCode != 2 {
+		t.Errorf("expected exit code 2 with ignore-next 2, got %d\nstdout: %s", exitCode, stdout)
+	}
+
+	// Should have exactly one error
+	errorCount := strings.Count(stdout, "error:")
+	if errorCount != 1 {
+		t.Errorf("expected 1 error, got %d in: %s", errorCount, stdout)
+	}
+
+	// The error should be on line 10 (the third needsPositive call)
+	if !strings.Contains(stdout, ":10:") {
+		t.Errorf("expected error on line 10, got: %s", stdout)
+	}
+}
+
+func TestCLI_IgnoreBlock(t *testing.T) {
+	binPath := buildGobound(t)
+	tmpDir := t.TempDir()
+
+	// Create a file with ignore-block start/end directives
+	testFile := filepath.Join(tmpDir, "test.go")
+	code := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+	needsPositive(-1) // NOT ignored
+	// gobound:ignore-block start
+	needsPositive(-2) // ignored
+	needsPositive(-3) // ignored
+	// gobound:ignore-block end
+	needsPositive(-4) // NOT ignored
+}
+`
+	if err := os.WriteFile(testFile, []byte(code), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, exitCode := runGobound(t, binPath, "check", testFile)
+
+	// Should exit with code 2 (errors for line -1 and -4)
+	if exitCode != 2 {
+		t.Errorf("expected exit code 2 with ignore-block, got %d\nstdout: %s", exitCode, stdout)
+	}
+
+	// Should have exactly two errors (the ones outside the block)
+	errorCount := strings.Count(stdout, "error:")
+	if errorCount != 2 {
+		t.Errorf("expected 2 errors, got %d in: %s", errorCount, stdout)
+	}
+}
+
+func TestCLI_IgnoreBlockUnclosed(t *testing.T) {
+	binPath := buildGobound(t)
+	tmpDir := t.TempDir()
+
+	// Create a file with unclosed ignore-block
+	testFile := filepath.Join(tmpDir, "test.go")
+	code := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+	needsPositive(-1) // NOT ignored
+	// gobound:ignore-block start
+	needsPositive(-2) // ignored (unclosed block continues to EOF)
+	needsPositive(-3) // ignored
+}
+`
+	if err := os.WriteFile(testFile, []byte(code), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, exitCode := runGobound(t, binPath, "check", testFile)
+
+	// Should not crash, and should have exactly one error (line -1)
+	if exitCode != 2 {
+		t.Errorf("expected exit code 2, got %d\nstdout: %s", exitCode, stdout)
+	}
+
+	// Should have exactly one error (the unclosed block ignores the rest)
+	errorCount := strings.Count(stdout, "error:")
+	if errorCount != 1 {
+		t.Errorf("expected 1 error with unclosed block, got %d in: %s", errorCount, stdout)
+	}
+}
