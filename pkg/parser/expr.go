@@ -17,19 +17,27 @@ var logicalOperators = []string{"&&", "||"}
 // ParseExpression parses a raw constraint expression string into its components.
 // For simple expressions like "x > 0", it fills Variable, Operator, and Value.
 // For compound expressions like "x > 0 && x < 100", it sets Logic and Children.
+// For conditional expressions like "x != nil (when err == nil)", it fills Condition.
 func ParseExpression(raw string) (*types.Constraint, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, fmt.Errorf("empty constraint expression")
 	}
 
+	// Check for conditional pattern: "constraint (when condition)"
+	// Do this BEFORE checking for logical operators to avoid confusion
+	// Only parse conditionals for simple expressions, not compound ones
+	mainPart, condPart, hasCondition := extractCondition(raw)
+
 	// First, check for compound expressions (&&, ||)
-	parts, logicOp, err := splitByLogicalOperator(raw)
+	// Use mainPart (without condition) for compound detection
+	parts, logicOp, err := splitByLogicalOperator(mainPart)
 	if err != nil {
 		return nil, err
 	}
 
 	// If we found a logical operator, this is a compound expression
+	// Note: compound expressions do not support conditions
 	if logicOp != "" {
 		children := make([]types.Constraint, len(parts))
 		for i, part := range parts {
@@ -48,7 +56,99 @@ func ParseExpression(raw string) (*types.Constraint, error) {
 	}
 
 	// No logical operator found, parse as simple expression
-	return parseSimpleExpression(raw)
+	constraint, err := parseSimpleExpression(mainPart)
+	if err != nil {
+		return nil, err
+	}
+
+	// Preserve the original raw text including condition
+	constraint.Raw = raw
+
+	// Parse and attach condition if present
+	if hasCondition {
+		condConstraint, err := parseSimpleExpression(condPart)
+		if err != nil {
+			return nil, fmt.Errorf("in condition: %w", err)
+		}
+		constraint.Condition = condConstraint
+	}
+
+	return constraint, nil
+}
+
+// extractCondition extracts the main constraint and condition from expressions
+// like "x != nil (when err == nil)".
+// Returns: mainPart, conditionPart, hasCondition
+func extractCondition(raw string) (string, string, bool) {
+	// Find the "(when " pattern, being careful about parentheses depth
+	// We want to find "(when " at the top level, not inside nested parens
+	whenIdx := findWhenCondition(raw)
+	if whenIdx == -1 {
+		return raw, "", false
+	}
+
+	// Extract main constraint (before "(when")
+	mainPart := strings.TrimSpace(raw[:whenIdx])
+
+	// Extract condition (after "when " and before closing ")")
+	condPart := raw[whenIdx+1:] // Skip the opening "("
+
+	// Remove "when " prefix
+	if strings.HasPrefix(condPart, "when ") {
+		condPart = condPart[5:]
+	} else if strings.HasPrefix(condPart, "when") {
+		condPart = condPart[4:]
+	}
+
+	// Remove the closing parenthesis
+	condPart = strings.TrimSpace(condPart)
+	if strings.HasSuffix(condPart, ")") {
+		condPart = condPart[:len(condPart)-1]
+	}
+	condPart = strings.TrimSpace(condPart)
+
+	return mainPart, condPart, true
+}
+
+// findWhenCondition finds the index of "(when " pattern at the top level.
+// Returns -1 if not found.
+func findWhenCondition(raw string) int {
+	inString := false
+	parenDepth := 0
+
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+
+		// Track string literals
+		if ch == '"' && (i == 0 || raw[i-1] != '\\') {
+			inString = !inString
+			continue
+		}
+
+		// Skip if inside string
+		if inString {
+			continue
+		}
+
+		// Track parentheses depth
+		if ch == '(' {
+			// Check if this is "(when " at top level
+			if parenDepth == 0 && i+6 <= len(raw) {
+				remaining := raw[i:]
+				if strings.HasPrefix(remaining, "(when ") || strings.HasPrefix(remaining, "(when\t") {
+					return i
+				}
+			}
+			parenDepth++
+			continue
+		}
+		if ch == ')' {
+			parenDepth--
+			continue
+		}
+	}
+
+	return -1
 }
 
 // parseSimpleExpression parses a simple comparison expression (no && or ||).
@@ -356,7 +456,7 @@ func isValidStringLiteral(s string) bool {
 }
 
 // ApplyParsedExpression applies the parsed expression fields to a constraint.
-// This updates Variable, Operator, Value (and Logic, Children for compound) based on parsing the Raw field.
+// This updates Variable, Operator, Value, Condition (and Logic, Children for compound) based on parsing the Raw field.
 func ApplyParsedExpression(c *types.Constraint) error {
 	parsed, err := ParseExpression(c.Raw)
 	if err != nil {
@@ -368,5 +468,6 @@ func ApplyParsedExpression(c *types.Constraint) error {
 	c.Value = parsed.Value
 	c.Logic = parsed.Logic
 	c.Children = parsed.Children
+	c.Condition = parsed.Condition
 	return nil
 }

@@ -678,3 +678,275 @@ func foo(x int) {}
 		t.Errorf("expected 1 constraint from block comment, got %d", len(cs.Constraints))
 	}
 }
+
+// =============================================================================
+// CONDITIONAL RETURN CONSTRAINT TESTS (Task 1.3)
+// =============================================================================
+
+// TestParseConditionalReturn tests parsing conditional return constraints.
+// Syntax: "returns: x != nil (when err == nil)"
+func TestParseConditionalReturn(t *testing.T) {
+	t.Run("basic conditional return - nil when no error", func(t *testing.T) {
+		src := `package test
+
+// returns: cs != nil (when err == nil)
+func Parse(filename string, src []byte) (*ConstraintSet, error) {
+	return nil, nil
+}
+`
+		cs, err := Parse("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("Parse failed: %v", err)
+		}
+
+		if len(cs.Constraints) != 1 {
+			t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+		}
+
+		c := cs.Constraints[0]
+		if c.Kind != "returns" {
+			t.Errorf("expected kind 'returns', got %q", c.Kind)
+		}
+		// Raw should contain the full original text
+		if c.Raw != "cs != nil (when err == nil)" {
+			t.Errorf("expected raw 'cs != nil (when err == nil)', got %q", c.Raw)
+		}
+		// Main constraint should be parsed
+		if c.Variable != "cs" {
+			t.Errorf("expected variable 'cs', got %q", c.Variable)
+		}
+		if c.Operator != "!=" {
+			t.Errorf("expected operator '!=', got %q", c.Operator)
+		}
+		if c.Value != "nil" {
+			t.Errorf("expected value 'nil', got %q", c.Value)
+		}
+		// Condition should be populated
+		if c.Condition == nil {
+			t.Fatal("expected Condition to be populated, got nil")
+		}
+		if c.Condition.Variable != "err" {
+			t.Errorf("expected condition variable 'err', got %q", c.Condition.Variable)
+		}
+		if c.Condition.Operator != "==" {
+			t.Errorf("expected condition operator '==', got %q", c.Condition.Operator)
+		}
+		if c.Condition.Value != "nil" {
+			t.Errorf("expected condition value 'nil', got %q", c.Condition.Value)
+		}
+	})
+
+	t.Run("conditional return with boolean condition", func(t *testing.T) {
+		src := `package test
+
+// returns: result > 0 (when ok == true)
+func GetValue() (int, bool) {
+	return 0, false
+}
+`
+		cs, err := Parse("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("Parse failed: %v", err)
+		}
+
+		if len(cs.Constraints) != 1 {
+			t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+		}
+
+		c := cs.Constraints[0]
+		if c.Variable != "result" {
+			t.Errorf("expected variable 'result', got %q", c.Variable)
+		}
+		if c.Operator != ">" {
+			t.Errorf("expected operator '>', got %q", c.Operator)
+		}
+		if c.Value != "0" {
+			t.Errorf("expected value '0', got %q", c.Value)
+		}
+		if c.Condition == nil {
+			t.Fatal("expected Condition to be populated, got nil")
+		}
+		if c.Condition.Variable != "ok" {
+			t.Errorf("expected condition variable 'ok', got %q", c.Condition.Variable)
+		}
+		if c.Condition.Operator != "==" {
+			t.Errorf("expected condition operator '==', got %q", c.Condition.Operator)
+		}
+		if c.Condition.Value != "true" {
+			t.Errorf("expected condition value 'true', got %q", c.Condition.Value)
+		}
+	})
+
+	t.Run("unconditional return - backward compatibility", func(t *testing.T) {
+		src := `package test
+
+// returns: x != nil
+func NewFoo() *Foo {
+	return &Foo{}
+}
+`
+		cs, err := Parse("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("Parse failed: %v", err)
+		}
+
+		if len(cs.Constraints) != 1 {
+			t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+		}
+
+		c := cs.Constraints[0]
+		if c.Variable != "x" {
+			t.Errorf("expected variable 'x', got %q", c.Variable)
+		}
+		if c.Operator != "!=" {
+			t.Errorf("expected operator '!=', got %q", c.Operator)
+		}
+		if c.Value != "nil" {
+			t.Errorf("expected value 'nil', got %q", c.Value)
+		}
+		// Condition should be nil for unconditional constraints
+		if c.Condition != nil {
+			t.Errorf("expected Condition to be nil for unconditional constraint, got %+v", c.Condition)
+		}
+	})
+
+	t.Run("conditional requires constraint", func(t *testing.T) {
+		src := `package test
+
+// requires: data != nil (when format == "json")
+func Process(data []byte, format string) {}
+`
+		cs, err := Parse("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("Parse failed: %v", err)
+		}
+
+		if len(cs.Constraints) != 1 {
+			t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+		}
+
+		c := cs.Constraints[0]
+		if c.Kind != "requires" {
+			t.Errorf("expected kind 'requires', got %q", c.Kind)
+		}
+		if c.Variable != "data" {
+			t.Errorf("expected variable 'data', got %q", c.Variable)
+		}
+		if c.Condition == nil {
+			t.Fatal("expected Condition to be populated, got nil")
+		}
+		if c.Condition.Variable != "format" {
+			t.Errorf("expected condition variable 'format', got %q", c.Condition.Variable)
+		}
+		if c.Condition.Value != `"json"` {
+			t.Errorf("expected condition value '\"json\"', got %q", c.Condition.Value)
+		}
+	})
+
+	t.Run("conditional with whitespace variations", func(t *testing.T) {
+		tests := []struct {
+			name       string
+			constraint string
+			wantVar    string
+			wantCondVar string
+		}{
+			{
+				name:        "no space before when",
+				constraint:  "x != nil(when err == nil)",
+				wantVar:     "x",
+				wantCondVar: "err",
+			},
+			{
+				name:        "extra spaces",
+				constraint:  "x != nil  (when  err == nil)",
+				wantVar:     "x",
+				wantCondVar: "err",
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				src := `package test
+
+// returns: ` + tt.constraint + `
+func foo() (*int, error) { return nil, nil }
+`
+				cs, err := Parse("test.go", []byte(src))
+				if err != nil {
+					t.Fatalf("Parse failed: %v", err)
+				}
+
+				if len(cs.Constraints) != 1 {
+					t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+				}
+
+				c := cs.Constraints[0]
+				if c.Variable != tt.wantVar {
+					t.Errorf("expected variable %q, got %q", tt.wantVar, c.Variable)
+				}
+				if c.Condition == nil {
+					t.Fatal("expected Condition to be populated, got nil")
+				}
+				if c.Condition.Variable != tt.wantCondVar {
+					t.Errorf("expected condition variable %q, got %q", tt.wantCondVar, c.Condition.Variable)
+				}
+			})
+		}
+	})
+}
+
+// TestParseExpression_Conditional tests the ParseExpression function directly for conditionals.
+func TestParseExpression_Conditional(t *testing.T) {
+	t.Run("parse conditional expression directly", func(t *testing.T) {
+		c, err := ParseExpression("x != nil (when err == nil)")
+		if err != nil {
+			t.Fatalf("ParseExpression failed: %v", err)
+		}
+
+		if c.Variable != "x" {
+			t.Errorf("expected variable 'x', got %q", c.Variable)
+		}
+		if c.Operator != "!=" {
+			t.Errorf("expected operator '!=', got %q", c.Operator)
+		}
+		if c.Value != "nil" {
+			t.Errorf("expected value 'nil', got %q", c.Value)
+		}
+		if c.Condition == nil {
+			t.Fatal("expected Condition to be populated, got nil")
+		}
+		if c.Condition.Variable != "err" {
+			t.Errorf("expected condition variable 'err', got %q", c.Condition.Variable)
+		}
+	})
+
+	t.Run("parse simple expression without condition", func(t *testing.T) {
+		c, err := ParseExpression("x > 0")
+		if err != nil {
+			t.Fatalf("ParseExpression failed: %v", err)
+		}
+
+		if c.Variable != "x" {
+			t.Errorf("expected variable 'x', got %q", c.Variable)
+		}
+		if c.Condition != nil {
+			t.Errorf("expected Condition to be nil, got %+v", c.Condition)
+		}
+	})
+
+	t.Run("compound expression does not support condition", func(t *testing.T) {
+		// Compound expressions with (when ...) are not supported initially
+		// The (when ...) should not be parsed from compound expressions
+		c, err := ParseExpression("x > 0 && x < 100")
+		if err != nil {
+			t.Fatalf("ParseExpression failed: %v", err)
+		}
+
+		if c.Logic != "&&" {
+			t.Errorf("expected logic '&&', got %q", c.Logic)
+		}
+		if c.Condition != nil {
+			t.Errorf("expected Condition to be nil for compound, got %+v", c.Condition)
+		}
+	})
+}
