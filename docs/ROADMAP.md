@@ -2,6 +2,32 @@
 
 This document contains the complete roadmap for gobound improvements discovered through self-dogfooding. Each task includes context, requirements, acceptance criteria, and implementation guidance.
 
+## Progress Summary
+
+| Task | Description | Status |
+|------|-------------|--------|
+| 1.1 | Track Built-in Non-Nil Expressions | ⬜ TODO |
+| 1.2 | Propagate Return Constraints to Callers | ✅ Done |
+| 1.3 | Parse Conditional Return Constraints | ⬜ TODO |
+| 1.4 | Error-Path Awareness | ✅ Done |
+| 1.5 | String Literal Non-Empty Recognition | ⬜ TODO |
+| 2.1 | Assignment Tracking | ✅ Done |
+| 2.2 | Method Receiver Nil Checks | ✅ Done |
+| 2.3 | `len()` Constraint Verification | ✅ Done |
+| 2.4 | Map Existence Checks | ⬜ TODO |
+| 2.5 | Type Assertion Tracking | ⬜ TODO |
+| 3.1 | Standard Library Knowledge | ⬜ TODO |
+| 3.2 | Ensures (Post-conditions) | ⬜ TODO |
+| 3.3 | Cross-Package Constraints | ⬜ TODO |
+| 4.1 | Bulk Ignore Directives | ⬜ TODO |
+| 4.2 | Better Error Messages with Call Chain | ✅ Done |
+| 4.3 | Auto-Fix Suggestions | ✅ Done |
+| 4.4 | IDE Integration (LSP Server) | ⬜ TODO |
+
+**Completed: 7/17 tasks (41%)**
+
+---
+
 ## Current State (v1)
 
 **What v1 does:**
@@ -103,7 +129,7 @@ func caller() {
 
 ---
 
-### Task 1.2: Propagate Return Constraints to Callers
+### Task 1.2: Propagate Return Constraints to Callers ✅ DONE
 
 **Context:**
 When `NewContext()` has `// returns: ctx != nil`, callers should know the returned value is non-nil.
@@ -222,7 +248,7 @@ When checking return constraint propagation, only add the fact if:
 
 ---
 
-### Task 1.4: Error-Path Awareness
+### Task 1.4: Error-Path Awareness ✅ DONE
 
 **Context:**
 Go's error handling pattern creates implicit facts: after `if err != nil { return }`, the error-free path knows certain things are valid.
@@ -336,7 +362,7 @@ if constraintValue == `""` && operator == "!=" {
 
 ## Priority 2 Tasks
 
-### Task 2.1: Assignment Tracking
+### Task 2.1: Assignment Tracking ✅ DONE
 
 **Context:**
 When a variable is assigned a known value, that fact should propagate to uses.
@@ -381,7 +407,7 @@ needsPositive(x)  // PASS: x == 5, and 5 > 0
 
 ---
 
-### Task 2.2: Method Receiver Nil Checks
+### Task 2.2: Method Receiver Nil Checks ✅ DONE
 
 **Context:**
 Method receivers can be nil, which causes panics. We should be able to constrain them.
@@ -428,7 +454,7 @@ How to express receiver constraints?
 
 ---
 
-### Task 2.3: `len()` Constraint Verification
+### Task 2.3: `len()` Constraint Verification ✅ DONE
 
 **Context:**
 Constraints like `requires: len(s) > 0` should be checkable against literals.
@@ -597,7 +623,7 @@ Sometimes you want to ignore a whole file or section.
 
 ---
 
-### Task 4.2: Better Error Messages with Call Chain
+### Task 4.2: Better Error Messages with Call Chain ✅ DONE
 
 **Context:**
 When a constraint is violated through multiple calls, show the chain.
@@ -621,7 +647,7 @@ caller.go:5: error: constraint violated: x > 0
 
 ---
 
-### Task 4.3: Auto-Fix Suggestions
+### Task 4.3: Auto-Fix Suggestions ✅ DONE
 
 **Context:**
 When gobound detects a warning, suggest a fix.
@@ -658,19 +684,23 @@ Create `cmd/gobound-lsp/` that implements Language Server Protocol.
    - Task 1.5: String literals
    - Task 4.1: Bulk ignore
 
-2. **v1.2 (Return Propagation):**
-   - Task 1.2: Return constraint propagation
+2. **v1.2 (Return Propagation):** ✅ COMPLETE
+   - ~~Task 1.2: Return constraint propagation~~ ✅
    - Task 1.3: Conditional returns
 
-3. **v2.0 (Assignment Tracking):**
-   - Task 2.1: Assignment tracking
-   - Task 1.4: Error-path awareness
+3. **v2.0 (Assignment Tracking):** ✅ COMPLETE
+   - ~~Task 2.1: Assignment tracking~~ ✅
+   - ~~Task 1.4: Error-path awareness~~ ✅
 
-4. **v2.1 (Methods & Length):**
-   - Task 2.2: Method receivers
-   - Task 2.3: len() constraints
+4. **v2.1 (Methods & Length):** ✅ COMPLETE
+   - ~~Task 2.2: Method receivers~~ ✅
+   - ~~Task 2.3: len() constraints~~ ✅
 
-5. **v3.0 (Advanced):**
+5. **v2.2 (Developer Experience):** ✅ COMPLETE
+   - ~~Task 4.2: Better error messages~~ ✅
+   - ~~Task 4.3: Auto-fix suggestions~~ ✅
+
+6. **v3.0 (Advanced):**
    - Task 3.1: Stdlib knowledge
    - Task 3.2: Ensures
    - Task 3.3: Cross-package
