@@ -6,9 +6,9 @@ This document contains the complete roadmap for gobound improvements discovered 
 
 | Task | Description | Status |
 |------|-------------|--------|
-| 1.1 | Track Built-in Non-Nil Expressions | ⬜ TODO |
+| 1.1 | Track Built-in Non-Nil Expressions | ✅ Done |
 | 1.2 | Propagate Return Constraints to Callers | ✅ Done |
-| 1.3 | Parse Conditional Return Constraints | ⬜ TODO |
+| 1.3 | Parse Conditional Return Constraints | 🔄 Partial |
 | 1.4 | Error-Path Awareness | ✅ Done |
 | 1.5 | String Literal Non-Empty Recognition | ✅ Done |
 | 2.1 | Assignment Tracking | ✅ Done |
@@ -24,7 +24,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 4.3 | Auto-Fix Suggestions | ✅ Done |
 | 4.4 | IDE Integration (via go/analysis) | ✅ Done |
 
-**Completed: 9/17 tasks (53%)**
+**Completed: 10/17 tasks (59%)**
 
 ---
 
@@ -67,7 +67,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 
 ## Priority 1 Tasks
 
-### Task 1.1: Track Built-in Non-Nil Expressions
+### Task 1.1: Track Built-in Non-Nil Expressions ✅ DONE
 
 **Context:**
 When checking `Parse(file, []byte(src))`, gobound warns "cannot prove constraint: src != nil" even though `[]byte()` always returns a non-nil slice.
@@ -681,7 +681,7 @@ Instead of a custom LSP server, IDE integration is achieved through the standard
 **Recommended sequence:**
 
 1. **v1.1 (Quick Wins):** (partial)
-   - Task 1.1: Non-nil expressions (biggest impact)
+   - ~~Task 1.1: Non-nil expressions (biggest impact)~~ ✅
    - ~~Task 1.5: String literals~~ ✅
    - Task 4.1: Bulk ignore
 
