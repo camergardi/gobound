@@ -283,11 +283,20 @@ func AssignAssumesToFunctions(assumes []types.Constraint, funcBodies map[string]
 // Example: For `x, err := Parse()` with constraints `returns: r != nil` and `returns: e == nil`,
 // the constraint on "r" (position 0) maps to "x", and "e" (position 1) maps to "err".
 //
+// For conditional constraints like `returns: result != nil (when err == nil)`:
+// - The constraint is only applied if the condition is satisfied in the current context
+// - The condition variable is mapped to the actual assignment target
+// - If the condition cannot be evaluated, the constraint is NOT applied (conservative approach)
+//
 // requires: ctx != nil
 func ApplyReturnConstraintsToContext(ctx *Context, assignment Assignment, funcConstraints FuncConstraints) {
 	if len(funcConstraints.Returns) == 0 {
 		return
 	}
+
+	// Build a mapping from constraint variable names to assignment targets
+	// This is needed for evaluating conditions
+	varToTarget := buildReturnVarToTargetMap(funcConstraints.ReturnNames, assignment.Targets)
 
 	// Map return constraints to assignment targets by position
 	for i, returnConstraint := range funcConstraints.Returns {
@@ -301,6 +310,16 @@ func ApplyReturnConstraintsToContext(ctx *Context, assignment Assignment, funcCo
 			continue // Skip blank identifiers
 		}
 
+		// Check if this constraint has a condition
+		if returnConstraint.Condition != nil {
+			// Evaluate the condition against the current context
+			condResult := evaluateConditionAgainstContext(returnConstraint.Condition, ctx, varToTarget, assignment.Targets)
+			if condResult != ConditionTrue {
+				// Condition is not satisfied or unknown, skip this constraint
+				continue
+			}
+		}
+
 		// Create a fact for this target variable using the return constraint's
 		// operator and value, but with the target's variable name
 		fact := ConstraintToFact(returnConstraint)
@@ -309,6 +328,102 @@ func ApplyReturnConstraintsToContext(ctx *Context, assignment Assignment, funcCo
 			ctx.AddFact(fact)
 		}
 	}
+}
+
+// buildReturnVarToTargetMap builds a mapping from return constraint variable names
+// to actual assignment targets. This is used for evaluating conditions.
+//
+// For example, with returnNames ["result", "err"] and targets ["cfg", "e"],
+// we get {"result": "cfg", "err": "e"}.
+//
+// For unnamed returns or common patterns (like "err" as last return), we also
+// add heuristic mappings.
+func buildReturnVarToTargetMap(returnNames []string, targets []string) map[string]string {
+	result := make(map[string]string)
+
+	// Map by position using named returns
+	for i, name := range returnNames {
+		if name != "" && i < len(targets) && targets[i] != "_" {
+			result[name] = targets[i]
+		}
+	}
+
+	// Heuristic: "err" often refers to the last return value in Go's (result, error) pattern
+	if len(targets) >= 2 {
+		lastTarget := targets[len(targets)-1]
+		if lastTarget != "_" {
+			// If "err" isn't already mapped, map it to the last target
+			if _, exists := result["err"]; !exists {
+				result["err"] = lastTarget
+			}
+		}
+	}
+
+	return result
+}
+
+// evaluateConditionAgainstContext evaluates a condition constraint against the current context.
+// This is used to determine if a conditional return constraint should be applied.
+//
+// The condition variable is first mapped to the actual assignment target using varToTarget,
+// then checked against facts in the context.
+//
+// requires: cond != nil
+// requires: ctx != nil
+func evaluateConditionAgainstContext(cond *types.Constraint, ctx *Context, varToTarget map[string]string, targets []string) ConditionResult {
+	// Map the condition variable to the actual target variable
+	targetVar := cond.Variable
+
+	// First try the explicit mapping
+	if mapped, exists := varToTarget[targetVar]; exists {
+		targetVar = mapped
+	} else if targetVar == "err" && len(targets) >= 2 {
+		// Fallback: "err" typically refers to the last return in (result, error) pattern
+		targetVar = targets[len(targets)-1]
+	}
+
+	// Skip if target is blank identifier
+	if targetVar == "_" {
+		return ConditionUnknown
+	}
+
+	// Get facts about the target variable
+	facts := ctx.GetFactsForVariable(targetVar)
+	if len(facts) == 0 {
+		return ConditionUnknown // No facts known about this variable
+	}
+
+	// Evaluate the condition against known facts
+	// For condition like `err == nil`, check if we have a fact `err == nil`
+	for _, fact := range facts {
+		if fact.Operator == cond.Operator {
+			// Check if values match
+			if cond.Value == "nil" {
+				if fact.Value == nil {
+					return ConditionTrue
+				}
+			} else if cond.Value == "true" && fact.Value == true {
+				return ConditionTrue
+			} else if cond.Value == "false" && fact.Value == false {
+				return ConditionTrue
+			}
+		}
+
+		// Handle inverse conditions
+		// If condition is `err == nil` and we have fact `err != nil`, condition is false
+		if cond.Operator == "==" && fact.Operator == "!=" {
+			if cond.Value == "nil" && fact.Value == nil {
+				return ConditionFalse
+			}
+		}
+		if cond.Operator == "!=" && fact.Operator == "==" {
+			if cond.Value == "nil" && fact.Value == nil {
+				return ConditionFalse
+			}
+		}
+	}
+
+	return ConditionUnknown
 }
 
 // GetAssignmentsForFunction returns all assignments within a specific function

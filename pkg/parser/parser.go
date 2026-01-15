@@ -21,6 +21,18 @@ func Parse(filename string, src []byte) (*types.ConstraintSet, error) {
 		return nil, err
 	}
 
+	return ParseFile(fset, file)
+}
+
+// ParseFile extracts constraints from a pre-parsed AST file.
+// Use this when you already have a parsed *ast.File.
+//
+// requires: fset != nil
+// requires: file != nil
+// returns: cs != nil
+func ParseFile(fset *token.FileSet, file *ast.File) (*types.ConstraintSet, error) {
+	filename := fset.Position(file.Pos()).Filename
+
 	cs := &types.ConstraintSet{
 		File:    filename,
 		Package: file.Name.Name,
@@ -41,4 +53,24 @@ func Parse(filename string, src []byte) (*types.ConstraintSet, error) {
 	})
 
 	return cs, nil
+}
+
+// ParseFiles extracts constraints from multiple pre-parsed AST files.
+// Use this when integrating with go/analysis framework.
+//
+// requires: fset != nil
+// requires: len(files) > 0
+// returns: result != nil
+func ParseFiles(fset *token.FileSet, files []*ast.File) ([]*types.ConstraintSet, error) {
+	result := make([]*types.ConstraintSet, 0, len(files))
+
+	for _, file := range files {
+		cs, err := ParseFile(fset, file)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, cs)
+	}
+
+	return result, nil
 }

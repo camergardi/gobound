@@ -150,16 +150,20 @@ func checkFunctionCallsGlobal(set *types.ConstraintSet, src []byte, globalFuncCo
 			assumes := assumesByFunc[callerFunc]
 			ctx = BuildContextForLine(callerConstraints, assumes, call.Line)
 
-			// Apply return constraints from function call assignments before this line
-			// Use global constraints map to get return constraints from any file
-			applyReturnConstraintsFromAssignments(ctx, assignments, callerFunc, call.Line, globalFuncConstraints)
-
 			// Apply literal assignment facts (x := 5 means x == 5)
 			ApplyLiteralAssignmentsToContext(ctx, literalAssignments, callerFunc, call.Line)
 
-			// Apply error check facts: after `if err != nil { return }`, we know err == nil
+			// Apply error check facts BEFORE return constraints:
+			// after `if err != nil { return }`, we know err == nil
+			// This must happen before applyReturnConstraintsFromAssignments so
+			// conditional constraints like `returns: x != nil (when err == nil)` can be evaluated
 			relevantErrorChecks := GetErrorChecksForFunction(errorChecks, callerFunc, call.Line)
 			ApplyErrorChecksToContext(ctx, relevantErrorChecks)
+
+			// Apply return constraints from function call assignments before this line
+			// Use global constraints map to get return constraints from any file
+			// Note: Must be after error check facts are applied so conditional constraints work
+			applyReturnConstraintsFromAssignments(ctx, assignments, callerFunc, call.Line, globalFuncConstraints)
 		} else {
 			ctx = NewContext()
 		}
@@ -251,15 +255,19 @@ func checkFunctionCalls(set *types.ConstraintSet, src []byte, funcConstraintsMap
 			assumes := assumesByFunc[callerFunc]
 			ctx = BuildContextForLine(callerConstraints, assumes, call.Line)
 
-			// Apply return constraints from function call assignments before this line
-			applyReturnConstraintsFromAssignments(ctx, assignments, callerFunc, call.Line, funcConstraintsMap)
-
 			// Apply literal assignment facts (x := 5 means x == 5)
 			ApplyLiteralAssignmentsToContext(ctx, literalAssignments, callerFunc, call.Line)
 
-			// Apply error check facts: after `if err != nil { return }`, we know err == nil
+			// Apply error check facts BEFORE return constraints:
+			// after `if err != nil { return }`, we know err == nil
+			// This must happen before applyReturnConstraintsFromAssignments so
+			// conditional constraints like `returns: x != nil (when err == nil)` can be evaluated
 			relevantErrorChecks := GetErrorChecksForFunction(errorChecks, callerFunc, call.Line)
 			ApplyErrorChecksToContext(ctx, relevantErrorChecks)
+
+			// Apply return constraints from function call assignments before this line
+			// Note: Must be after error check facts are applied so conditional constraints work
+			applyReturnConstraintsFromAssignments(ctx, assignments, callerFunc, call.Line, funcConstraintsMap)
 		} else {
 			ctx = NewContext()
 		}

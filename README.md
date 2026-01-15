@@ -35,7 +35,7 @@ func process(x int, name string) int {
 Run gobound to check constraints:
 
 ```bash
-gobound check ./...
+gobound ./...
 ```
 
 ## Constraint Syntax
@@ -79,79 +79,42 @@ gobound reports three levels of verification:
 
 ## CLI Usage
 
+gobound uses the `golang.org/x/tools/go/analysis` framework, making it compatible with `go vet` and standard Go tooling.
+
 ```bash
 # Check all Go files recursively
-gobound check ./...
+gobound ./...
 
 # Check a specific package
-gobound check ./pkg/...
+gobound ./pkg/...
 
-# Check a single file
-gobound check file.go
-
-# Treat warnings as errors
-gobound check --warn-level=error ./...
-
-# Only show errors (suppress warnings)
-gobound check --warn-level=off ./...
+# Check specific files
+gobound file1.go file2.go
 
 # Output as JSON (for CI/tooling)
-gobound check --output=json ./...
+gobound -json ./...
+
+# Show context lines around errors
+gobound -c 2 ./...
+
+# Use with go vet
+go vet -vettool=$(which gobound) ./...
 ```
 
 ### Exit Codes
 
 | Code | Meaning |
 |------|---------|
-| 0 | No errors or warnings |
-| 1 | Warnings only (no errors) |
-| 2 | Errors found |
+| 0 | No constraint violations |
+| 1 | Constraint violations found |
 
-## Configuration
+### Flags
 
-Create a `.gobound.yaml` file in your project root:
-
-```yaml
-# Warning level: error, warn, off
-warn-level: warn
-
-# Files to exclude
-exclude:
-  - vendor/
-  - "*_test.go"
-```
-
-CLI flags override config file settings.
-
-### Per-File Overrides
-
-Override project settings for specific files using directives at the top of the file:
-
-```go
-// gobound:warn-level error
-package critical
-
-// This file treats all warnings as errors
-```
-
-### Ignore Directives
-
-Suppress diagnostics for specific constraints:
-
-```go
-// requires: cfg != nil
-// gobound:ignore uncertain
-func process(cfg *Config) {}  // Warnings for this constraint are suppressed
-
-// requires: x > 0
-// gobound:ignore all
-func unchecked(x int) {}  // All diagnostics for this constraint are suppressed
-```
-
-Ignore kinds:
-- `// gobound:ignore` - Suppresses warnings only (same as `uncertain`)
-- `// gobound:ignore uncertain` - Suppresses warnings only
-- `// gobound:ignore all` - Suppresses all diagnostics (errors and warnings)
+| Flag | Description |
+|------|-------------|
+| `-json` | Output diagnostics in JSON format |
+| `-c N` | Display offending line with N context lines |
+| `-fix` | Apply suggested fixes (if any) |
 
 ## Examples
 
@@ -192,13 +155,29 @@ func processConfig() {
 }
 ```
 
+## IDE Integration
+
+gobound integrates with IDEs through `go vet`:
+
+```bash
+go vet -vettool=$(which gobound) ./...
+```
+
+See [docs/ide-integration.md](docs/ide-integration.md) for detailed setup instructions for:
+- VS Code with gopls
+- GoLand / JetBrains IDEs
+- Neovim with nvim-lspconfig
+- Emacs with lsp-mode
+- CI/CD pipelines (GitHub Actions, GitLab CI)
+
 ## Roadmap
 
-- **Phase 1** (Current): Basic constraint checking with literals and annotations
-- **Phase 2**: LSP server for IDE integration
+- **Phase 1** (Complete): Basic constraint checking with literals and annotations
+- **Phase 2** (Complete): go/analysis framework integration with `go vet` support
 - **Phase 3**: Control flow analysis (if-statements, early returns)
 - **Phase 4**: Expression tracking through assignments
 - **Phase 5**: Full dataflow analysis
+- **Phase 6**: LSP server for real-time IDE integration
 
 ## License
 

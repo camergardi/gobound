@@ -1,6 +1,9 @@
 package parser
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"testing"
 )
 
@@ -894,6 +897,129 @@ func foo() (*int, error) { return nil, nil }
 		}
 	})
 }
+
+// =============================================================================
+// ParseFile AND ParseFiles TESTS
+// =============================================================================
+
+// TestParseFile tests parsing from pre-parsed AST.
+func TestParseFile(t *testing.T) {
+	src := `package test
+
+// requires: x > 0
+func foo(x int) {}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "test.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("parser.ParseFile failed: %v", err)
+	}
+
+	cs, err := ParseFile(fset, file)
+	if err != nil {
+		t.Fatalf("ParseFile failed: %v", err)
+	}
+
+	if cs == nil {
+		t.Fatal("expected non-nil ConstraintSet")
+	}
+
+	if len(cs.Constraints) != 1 {
+		t.Fatalf("expected 1 constraint, got %d", len(cs.Constraints))
+	}
+
+	if cs.Constraints[0].Kind != "requires" {
+		t.Errorf("expected kind 'requires', got %q", cs.Constraints[0].Kind)
+	}
+}
+
+// TestParseFiles tests parsing multiple files from pre-parsed AST.
+func TestParseFiles(t *testing.T) {
+	src1 := `package test
+
+// requires: x > 0
+func foo(x int) {}
+`
+	src2 := `package test
+
+// requires: y != nil
+func bar(y *int) {}
+`
+	fset := token.NewFileSet()
+	file1, err := parser.ParseFile(fset, "test1.go", src1, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("parser.ParseFile failed for file1: %v", err)
+	}
+	file2, err := parser.ParseFile(fset, "test2.go", src2, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("parser.ParseFile failed for file2: %v", err)
+	}
+
+	results, err := ParseFiles(fset, []*ast.File{file1, file2})
+	if err != nil {
+		t.Fatalf("ParseFiles failed: %v", err)
+	}
+
+	if len(results) != 2 {
+		t.Fatalf("expected 2 ConstraintSets, got %d", len(results))
+	}
+
+	// Check first file
+	if len(results[0].Constraints) != 1 {
+		t.Errorf("expected 1 constraint in file1, got %d", len(results[0].Constraints))
+	}
+
+	// Check second file
+	if len(results[1].Constraints) != 1 {
+		t.Errorf("expected 1 constraint in file2, got %d", len(results[1].Constraints))
+	}
+}
+
+// TestParseFile_PreservesFilename tests that ParseFile extracts filename from FileSet.
+func TestParseFile_PreservesFilename(t *testing.T) {
+	src := `package test
+func foo() {}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "mydir/myfile.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("parser.ParseFile failed: %v", err)
+	}
+
+	cs, err := ParseFile(fset, file)
+	if err != nil {
+		t.Fatalf("ParseFile failed: %v", err)
+	}
+
+	if cs.File != "mydir/myfile.go" {
+		t.Errorf("expected file 'mydir/myfile.go', got %q", cs.File)
+	}
+}
+
+// TestParseFile_ExtractsPackageName tests that ParseFile extracts package name.
+func TestParseFile_ExtractsPackageName(t *testing.T) {
+	src := `package mypackage
+func foo() {}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "test.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("parser.ParseFile failed: %v", err)
+	}
+
+	cs, err := ParseFile(fset, file)
+	if err != nil {
+		t.Fatalf("ParseFile failed: %v", err)
+	}
+
+	if cs.Package != "mypackage" {
+		t.Errorf("expected package 'mypackage', got %q", cs.Package)
+	}
+}
+
+// =============================================================================
+// CONDITIONAL RETURN CONSTRAINT TESTS (Task 1.3)
+// =============================================================================
 
 // TestParseExpression_Conditional tests the ParseExpression function directly for conditionals.
 func TestParseExpression_Conditional(t *testing.T) {

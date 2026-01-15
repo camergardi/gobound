@@ -3,6 +3,7 @@ package solver
 import (
 	"testing"
 
+	"github.com/gobound/gobound/pkg/parser"
 	"github.com/gobound/gobound/pkg/types"
 )
 
@@ -2766,16 +2767,9 @@ func parseConstraintFromRaw(raw, kind, file string, line int) types.Constraint {
 		Line: line,
 	}
 
-	// Parse operators in order of length (longest first)
-	ops := []string{"!=", "==", ">=", "<=", ">", "<"}
-	for _, op := range ops {
-		if idx := findOperator(raw, op); idx != -1 {
-			c.Variable = trimSpace(raw[:idx])
-			c.Operator = op
-			c.Value = trimSpace(raw[idx+len(op):])
-			break
-		}
-	}
+	// Use the parser's ApplyParsedExpression to properly parse the constraint
+	// This handles conditional constraints like "x != nil (when err == nil)"
+	_ = parser.ApplyParsedExpression(&c)
 
 	return c
 }
@@ -4777,4 +4771,269 @@ func TestCheckReturnStmt_ErrorsHaveNoSuggestion(t *testing.T) {
 	if d.Suggestion != "" {
 		t.Errorf("errors should not have suggestions, got %q", d.Suggestion)
 	}
+}
+
+// =============================================================================
+// CONDITIONAL RETURN CONSTRAINT PROPAGATION TESTS (Task 1.3)
+// =============================================================================
+
+// TestApplyReturnConstraintsToContext_Conditional tests that conditional return
+// constraints are only applied when the condition is satisfied in the caller's context.
+func TestApplyReturnConstraintsToContext_Conditional(t *testing.T) {
+	t.Run("conditional constraint applied when condition is satisfied", func(t *testing.T) {
+		// Simulate: result, err := Parse() where Parse has:
+		// returns: result != nil (when err == nil)
+		assignment := Assignment{
+			Targets:  []string{"result", "err"},
+			FuncName: "Parse",
+			Line:     5,
+		}
+
+		funcConstraints := FuncConstraints{
+			Name: "Parse",
+			Returns: []types.Constraint{
+				{
+					Variable: "result",
+					Operator: "!=",
+					Value:    "nil",
+					Kind:     "returns",
+					Condition: &types.Constraint{
+						Variable: "err",
+						Operator: "==",
+						Value:    "nil",
+					},
+				},
+			},
+		}
+
+		// Context where we know err == nil (e.g., after error check)
+		ctx := NewContext()
+		ctx.AddFact(Fact{Variable: "err", Operator: "==", Value: nil})
+
+		ApplyReturnConstraintsToContext(ctx, assignment, funcConstraints)
+
+		// Should have fact: result != nil (because err == nil is known)
+		facts := ctx.GetFactsForVariable("result")
+		foundNonNil := false
+		for _, f := range facts {
+			if f.Operator == "!=" && f.Value == nil {
+				foundNonNil = true
+				break
+			}
+		}
+		if !foundNonNil {
+			t.Errorf("expected fact result != nil when condition is satisfied, got %+v", facts)
+		}
+	})
+
+	t.Run("conditional constraint not applied when condition is not satisfied", func(t *testing.T) {
+		// Simulate: result, err := Parse() where Parse has:
+		// returns: result != nil (when err == nil)
+		assignment := Assignment{
+			Targets:  []string{"result", "err"},
+			FuncName: "Parse",
+			Line:     5,
+		}
+
+		funcConstraints := FuncConstraints{
+			Name: "Parse",
+			Returns: []types.Constraint{
+				{
+					Variable: "result",
+					Operator: "!=",
+					Value:    "nil",
+					Kind:     "returns",
+					Condition: &types.Constraint{
+						Variable: "err",
+						Operator: "==",
+						Value:    "nil",
+					},
+				},
+			},
+		}
+
+		// Context where we know err != nil (error path)
+		ctx := NewContext()
+		ctx.AddFact(Fact{Variable: "err", Operator: "!=", Value: nil})
+
+		ApplyReturnConstraintsToContext(ctx, assignment, funcConstraints)
+
+		// Should NOT have fact: result != nil (because err == nil is NOT known)
+		facts := ctx.GetFactsForVariable("result")
+		for _, f := range facts {
+			if f.Operator == "!=" && f.Value == nil {
+				t.Errorf("should not have result != nil fact when condition is not satisfied, got %+v", facts)
+			}
+		}
+	})
+
+	t.Run("conditional constraint not applied when condition is unknown", func(t *testing.T) {
+		// Simulate: result, err := Parse() where Parse has:
+		// returns: result != nil (when err == nil)
+		assignment := Assignment{
+			Targets:  []string{"result", "err"},
+			FuncName: "Parse",
+			Line:     5,
+		}
+
+		funcConstraints := FuncConstraints{
+			Name: "Parse",
+			Returns: []types.Constraint{
+				{
+					Variable: "result",
+					Operator: "!=",
+					Value:    "nil",
+					Kind:     "returns",
+					Condition: &types.Constraint{
+						Variable: "err",
+						Operator: "==",
+						Value:    "nil",
+					},
+				},
+			},
+		}
+
+		// Context with no facts about err (unknown state)
+		ctx := NewContext()
+
+		ApplyReturnConstraintsToContext(ctx, assignment, funcConstraints)
+
+		// Should NOT have fact: result != nil (because err == nil is unknown)
+		facts := ctx.GetFactsForVariable("result")
+		for _, f := range facts {
+			if f.Operator == "!=" && f.Value == nil {
+				t.Errorf("should not have result != nil fact when condition is unknown, got %+v", facts)
+			}
+		}
+	})
+
+	t.Run("unconditional constraint always applied", func(t *testing.T) {
+		// Simulate: ctx := NewContext() where NewContext has:
+		// returns: ctx != nil (no condition)
+		assignment := Assignment{
+			Targets:  []string{"myCtx"},
+			FuncName: "NewContext",
+			Line:     5,
+		}
+
+		funcConstraints := FuncConstraints{
+			Name: "NewContext",
+			Returns: []types.Constraint{
+				{
+					Variable:  "ctx",
+					Operator:  "!=",
+					Value:     "nil",
+					Kind:      "returns",
+					Condition: nil, // No condition
+				},
+			},
+		}
+
+		// Empty context
+		ctx := NewContext()
+
+		ApplyReturnConstraintsToContext(ctx, assignment, funcConstraints)
+
+		// Should have fact: myCtx != nil (unconditional)
+		facts := ctx.GetFactsForVariable("myCtx")
+		if len(facts) != 1 {
+			t.Errorf("expected 1 fact for myCtx, got %d", len(facts))
+			return
+		}
+
+		if facts[0].Operator != "!=" || facts[0].Value != nil {
+			t.Errorf("expected fact myCtx != nil, got %+v", facts[0])
+		}
+	})
+}
+
+// TestConditionalReturnConstraint_EndToEnd tests the full flow with conditional constraints:
+// function with conditional returns constraint -> caller assigns -> error check -> use variable
+func TestConditionalReturnConstraint_EndToEnd(t *testing.T) {
+	t.Run("after error check, conditional return constraint is applied", func(t *testing.T) {
+		// This tests the scenario described in Task 1.3:
+		// Parse() returns: result != nil (when err == nil)
+		// After `if err != nil { return }`, we know err == nil
+		// So result != nil should be known
+		src := `package test
+
+// returns: cfg != nil (when err == nil)
+func Parse() (*Config, error) {
+	return &Config{}, nil
+}
+
+// requires: cfg != nil
+func Process(cfg *Config) {}
+
+type Config struct{}
+
+func caller() {
+	cfg, err := Parse()
+	if err != nil {
+		return
+	}
+	Process(cfg)  // Should PASS - after error check, cfg != nil is guaranteed
+}
+`
+		cs, err := parseSource("test.go", src)
+		if err != nil {
+			t.Fatalf("parse failed: %v", err)
+		}
+
+		diags := CheckFile(cs, []byte(src))
+
+		// Count diagnostics for Process(cfg) call at line 18
+		relevantDiags := 0
+		for _, d := range diags {
+			if d.Line == 18 { // Process(cfg) call line
+				relevantDiags++
+				t.Logf("diagnostic at line %d: %s: %s", d.Line, d.Level, d.Message)
+			}
+		}
+
+		if relevantDiags != 0 {
+			t.Errorf("expected 0 diagnostics for Process(cfg) after error check, got %d", relevantDiags)
+		}
+	})
+
+	t.Run("without error check, conditional constraint produces warning", func(t *testing.T) {
+		// Without an error check, we don't know if err == nil
+		// So the conditional constraint should not be applied
+		src := `package test
+
+// returns: cfg != nil (when err == nil)
+func Parse() (*Config, error) {
+	return &Config{}, nil
+}
+
+// requires: cfg != nil
+func Process(cfg *Config) {}
+
+type Config struct{}
+
+func caller() {
+	cfg, _ := Parse()
+	Process(cfg)  // Should WARN - no error check, cannot guarantee cfg != nil
+}
+`
+		cs, err := parseSource("test.go", src)
+		if err != nil {
+			t.Fatalf("parse failed: %v", err)
+		}
+
+		diags := CheckFile(cs, []byte(src))
+
+		// Count diagnostics for Process(cfg) call at line 15
+		relevantDiags := 0
+		for _, d := range diags {
+			if d.Line == 15 { // Process(cfg) call line
+				relevantDiags++
+				t.Logf("diagnostic at line %d: %s: %s", d.Line, d.Level, d.Message)
+			}
+		}
+
+		if relevantDiags != 1 {
+			t.Errorf("expected 1 warning for Process(cfg) without error check, got %d", relevantDiags)
+		}
+	})
 }
