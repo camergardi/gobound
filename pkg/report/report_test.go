@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -278,5 +279,232 @@ func TestFormatText_ColumnSorting(t *testing.T) {
 	}
 	if !strings.Contains(lines[1], "second") {
 		t.Errorf("expected second line to contain 'second', got %s", lines[1])
+	}
+}
+
+// =============================================================================
+// SOURCE CONTEXT TESTS
+// =============================================================================
+
+func TestFormatText_WithSourceContext(t *testing.T) {
+	// Create a temp file with known content
+	tmpDir := t.TempDir()
+	tmpFile := tmpDir + "/source.go"
+	content := `package main
+
+func example() {
+	processValue(-1)
+}
+`
+	if err := os.WriteFile(tmpFile, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Clear cache to ensure fresh read
+	ClearSourceCache()
+
+	diagnostics := []types.Diagnostic{
+		{
+			Level:   "error",
+			Message: "constraint violated: x > 0",
+			File:    tmpFile,
+			Line:    4,
+			Column:  2,
+		},
+	}
+
+	result := FormatText(diagnostics)
+
+	// Should contain the source line
+	if !strings.Contains(result, "processValue(-1)") {
+		t.Errorf("expected source line in output, got:\n%s", result)
+	}
+
+	// Should contain the pointer
+	if !strings.Contains(result, "^") {
+		t.Errorf("expected pointer in output, got:\n%s", result)
+	}
+}
+
+func TestFormatText_PointerAlignmentWithTabs(t *testing.T) {
+	// Create a temp file with tab indentation
+	tmpDir := t.TempDir()
+	tmpFile := tmpDir + "/tabs.go"
+	content := "package main\n\nfunc f() {\n\t\tcall()\n}\n"
+	if err := os.WriteFile(tmpFile, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	ClearSourceCache()
+
+	diagnostics := []types.Diagnostic{
+		{
+			Level:   "error",
+			Message: "error",
+			File:    tmpFile,
+			Line:    4,
+			Column:  3, // After the two tabs
+		},
+	}
+
+	result := FormatText(diagnostics)
+
+	// The pointer line should preserve tab characters for alignment
+	lines := strings.Split(result, "\n")
+	foundPointer := false
+	for _, line := range lines {
+		if strings.Contains(line, "^") {
+			foundPointer = true
+			// Should have tabs before the caret for proper alignment
+			if !strings.Contains(line, "\t\t^") {
+				t.Errorf("expected tabs before pointer for alignment, got: %q", line)
+			}
+		}
+	}
+	if !foundPointer {
+		t.Errorf("expected pointer line in output")
+	}
+}
+
+func TestFormatText_WithConstraintNote(t *testing.T) {
+	// Create temp files
+	tmpDir := t.TempDir()
+	callerFile := tmpDir + "/caller.go"
+	apiFile := tmpDir + "/api.go"
+
+	// Create files (content doesn't matter for this test)
+	if err := os.WriteFile(callerFile, []byte("package main\n\nfunc f() { call() }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(apiFile, []byte("package main\n\n// requires: x > 0\nfunc call() {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	ClearSourceCache()
+
+	diagnostics := []types.Diagnostic{
+		{
+			Level:   "error",
+			Message: "constraint violated: x > 0",
+			File:    callerFile,
+			Line:    3,
+			Column:  12,
+			Constraint: types.Constraint{
+				Raw:  "x > 0",
+				Kind: "requires",
+				File: apiFile,
+				Line: 3,
+			},
+		},
+	}
+
+	result := FormatText(diagnostics)
+
+	// Should contain note about constraint location
+	if !strings.Contains(result, "note:") {
+		t.Errorf("expected note in output, got:\n%s", result)
+	}
+	if !strings.Contains(result, "constraint 'x > 0' defined at") {
+		t.Errorf("expected constraint location note, got:\n%s", result)
+	}
+	if !strings.Contains(result, "api.go:3") {
+		t.Errorf("expected constraint file:line in note, got:\n%s", result)
+	}
+}
+
+func TestFormatText_NoNoteWhenSameLocation(t *testing.T) {
+	// When constraint is on the same line as the error, no note is needed
+	tmpDir := t.TempDir()
+	tmpFile := tmpDir + "/same.go"
+	if err := os.WriteFile(tmpFile, []byte("package main\n\nfunc f() { call() }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	ClearSourceCache()
+
+	diagnostics := []types.Diagnostic{
+		{
+			Level:   "error",
+			Message: "constraint violated",
+			File:    tmpFile,
+			Line:    3,
+			Column:  12,
+			Constraint: types.Constraint{
+				Raw:  "x > 0",
+				Kind: "requires",
+				File: tmpFile, // Same file
+				Line: 3,       // Same line
+			},
+		},
+	}
+
+	result := FormatText(diagnostics)
+
+	// Should NOT contain note (same location)
+	if strings.Contains(result, "note:") {
+		t.Errorf("expected no note when constraint is at same location, got:\n%s", result)
+	}
+}
+
+func TestFormatText_NonExistentFile(t *testing.T) {
+	// Source context should be gracefully skipped for non-existent files
+	diagnostics := []types.Diagnostic{
+		{
+			Level:   "error",
+			Message: "error message",
+			File:    "/nonexistent/path/file.go",
+			Line:    10,
+			Column:  5,
+		},
+	}
+
+	result := FormatText(diagnostics)
+
+	// Should still have the main diagnostic line
+	if !strings.Contains(result, "error:") {
+		t.Errorf("expected error level, got:\n%s", result)
+	}
+	if !strings.Contains(result, "error message") {
+		t.Errorf("expected message, got:\n%s", result)
+	}
+	// Should not crash and should only have the diagnostic line
+	lines := strings.Split(result, "\n")
+	if len(lines) != 1 {
+		t.Errorf("expected 1 line for non-existent file, got %d:\n%s", len(lines), result)
+	}
+}
+
+func TestClearSourceCache(t *testing.T) {
+	// Create a temp file
+	tmpDir := t.TempDir()
+	tmpFile := tmpDir + "/cache_test.go"
+	if err := os.WriteFile(tmpFile, []byte("original content\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read it once to populate cache
+	lines1 := getSourceLines(tmpFile)
+	if len(lines1) == 0 {
+		t.Fatal("expected lines from first read")
+	}
+
+	// Modify the file
+	if err := os.WriteFile(tmpFile, []byte("modified content\nline 2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read again without clearing - should get cached version
+	lines2 := getSourceLines(tmpFile)
+	if len(lines2) != len(lines1) {
+		t.Errorf("expected cached version with %d lines, got %d", len(lines1), len(lines2))
+	}
+
+	// Clear cache
+	ClearSourceCache()
+
+	// Read again - should get new content
+	lines3 := getSourceLines(tmpFile)
+	if len(lines3) != 2 {
+		t.Errorf("expected 2 lines after cache clear, got %d", len(lines3))
 	}
 }
