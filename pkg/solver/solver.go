@@ -110,6 +110,12 @@ func checkFunctionCallsGlobal(set *types.ConstraintSet, src []byte, globalFuncCo
 		return nil
 	}
 
+	// Extract assignments from function calls for return constraint propagation
+	assignments, err := ExtractAssignments(set.File, src)
+	if err != nil {
+		assignments = nil // Continue without assignment tracking
+	}
+
 	// For each call site, determine which function it's in and check it
 	for _, call := range callSites {
 		// Get the constraints for the called function from global map
@@ -131,6 +137,10 @@ func checkFunctionCallsGlobal(set *types.ConstraintSet, src []byte, globalFuncCo
 			callerConstraints := localFuncConstraints[callerFunc]
 			assumes := assumesByFunc[callerFunc]
 			ctx = BuildContextForLine(callerConstraints, assumes, call.Line)
+
+			// Apply return constraints from function call assignments before this line
+			// Use global constraints map to get return constraints from any file
+			applyReturnConstraintsFromAssignments(ctx, assignments, callerFunc, call.Line, globalFuncConstraints)
 		} else {
 			ctx = NewContext()
 		}
@@ -186,6 +196,12 @@ func checkFunctionCalls(set *types.ConstraintSet, src []byte, funcConstraintsMap
 		return nil
 	}
 
+	// Extract assignments from function calls for return constraint propagation
+	assignments, err := ExtractAssignments(set.File, src)
+	if err != nil {
+		assignments = nil // Continue without assignment tracking
+	}
+
 	// For each call site, determine which function it's in and check it
 	for _, call := range callSites {
 		// Get the constraints for the called function
@@ -203,6 +219,9 @@ func checkFunctionCalls(set *types.ConstraintSet, src []byte, funcConstraintsMap
 			callerConstraints := funcConstraintsMap[callerFunc]
 			assumes := assumesByFunc[callerFunc]
 			ctx = BuildContextForLine(callerConstraints, assumes, call.Line)
+
+			// Apply return constraints from function call assignments before this line
+			applyReturnConstraintsFromAssignments(ctx, assignments, callerFunc, call.Line, funcConstraintsMap)
 		} else {
 			ctx = NewContext()
 		}
@@ -265,4 +284,37 @@ func CheckSource(filename string, src []byte, constraints []types.Constraint) []
 	}
 
 	return CheckFile(set, src)
+}
+
+// applyReturnConstraintsFromAssignments applies return constraints from all function call
+// assignments that occur before a given line within a function.
+//
+// For example, if we have:
+//
+//	ctx := NewContext()  // line 10, NewContext has "returns: ctx != nil"
+//	UseContext(ctx)      // line 11, checking this call
+//
+// When checking the call at line 11, this function finds the assignment at line 10,
+// looks up NewContext's return constraints, and adds "ctx != nil" as a fact to the context.
+//
+// requires: ctx != nil
+// requires: funcConstraintsMap != nil
+func applyReturnConstraintsFromAssignments(ctx *Context, assignments []Assignment, callerFunc string, beforeLine int, funcConstraintsMap map[string]FuncConstraints) {
+	if assignments == nil {
+		return
+	}
+
+	// Get all assignments in this function before the current line
+	relevantAssignments := GetAssignmentsForFunction(assignments, callerFunc, beforeLine)
+
+	for _, assignment := range relevantAssignments {
+		// Look up the called function's constraints
+		calledFuncConstraints, exists := funcConstraintsMap[assignment.FuncName]
+		if !exists {
+			continue
+		}
+
+		// Apply return constraints as facts about the assigned variables
+		ApplyReturnConstraintsToContext(ctx, assignment, calledFuncConstraints)
+	}
 }

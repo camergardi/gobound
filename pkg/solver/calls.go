@@ -167,6 +167,31 @@ func checkVariableAgainstConstraint(varName string, constraint types.Constraint,
 		return Unknown // No facts known about this variable
 	}
 
+	// Special handling for nil constraints
+	if constraint.Value == "nil" {
+		for _, fact := range facts {
+			// For != nil constraint, check if we have a != nil fact
+			if constraint.Operator == "!=" {
+				if fact.Operator == "!=" && fact.Value == nil {
+					return Satisfied // We know var != nil, constraint wants var != nil
+				}
+				if fact.Operator == "==" && fact.Value == nil {
+					return Violated // We know var == nil, constraint wants var != nil
+				}
+			}
+			// For == nil constraint, check if we have a == nil fact
+			if constraint.Operator == "==" {
+				if fact.Operator == "==" && fact.Value == nil {
+					return Satisfied // We know var == nil, constraint wants var == nil
+				}
+				if fact.Operator == "!=" && fact.Value == nil {
+					return Violated // We know var != nil, constraint wants var == nil
+				}
+			}
+		}
+		return Unknown
+	}
+
 	// Check if any fact directly satisfies the constraint
 	// For v1, we do simple exact matching
 	constraintVal, _ := ParseNumericValue(constraint.Value)
