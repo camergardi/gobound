@@ -64,18 +64,18 @@ Phase 1 can be parallelized across 3 agents after initial setup:
 
 | Task | Status | Notes |
 |------|--------|-------|
-| 1.4.1 Text Output | [ ] | |
-| 1.4.2 JSON Output | [ ] | |
-| 1.4.3 Reporter Tests | [ ] | |
-| 1.5.1 CLI Structure | [ ] | |
-| 1.5.2 File Patterns | [ ] | |
-| 1.5.3 CLI Tests | [ ] | |
-| 1.6.1 Config Loading | [ ] | |
-| 1.6.2 Per-file Override | [ ] | |
-| 1.6.3 Ignore Directive | [ ] | |
-| 1.7.1 README | [ ] | |
-| 1.7.2 Examples | [ ] | |
-| 1.7.3 Validation | [ ] | |
+| 1.4.1 Text Output | [x] | |
+| 1.4.2 JSON Output | [x] | |
+| 1.4.3 Reporter Tests | [x] | |
+| 1.5.1 CLI Structure | [x] | |
+| 1.5.2 File Patterns | [x] | |
+| 1.5.3 CLI Tests | [x] | |
+| 1.6.1 Config Loading | [x] | |
+| 1.6.2 Per-file Override | [x] | |
+| 1.6.3 Ignore Directive | [x] | |
+| 1.7.1 README | [x] | |
+| 1.7.2 Examples | [x] | |
+| 1.7.3 Validation | [x] | |
 
 ---
 
@@ -296,9 +296,407 @@ You can review design and plan while waiting.
 
 When ALL agents finish Phase 1:
 
-- [ ] All tasks in TODO.md marked `[x]`
+- [x] All tasks in TODO.md marked `[x]`
+- [x] `go build ./...` succeeds
+- [x] `go test ./...` passes with >80% coverage
+- [x] `gobound check ./examples/basic/` works
+- [x] README.md is complete
+- [x] No open items in BLOCKERS.md
+
+---
+
+## Package Structure
+
+```
+gobound/
+├── cmd/gobound/           # CLI entry point
+│   ├── main.go            # Main entry, command dispatch
+│   ├── check.go           # `gobound check` command implementation
+│   ├── files.go           # File pattern expansion (./...)
+│   └── main_test.go       # CLI integration tests
+│
+├── pkg/
+│   ├── types/             # Shared types (Constraint, Diagnostic, ConstraintSet)
+│   │   └── types.go
+│   │
+│   ├── parser/            # Extracts constraints from Go source
+│   │   ├── parser.go      # Main entry: Parse(filename, src)
+│   │   ├── extract.go     # AST traversal, comment extraction
+│   │   ├── expr.go        # Constraint expression parsing
+│   │   ├── directives.go  # gobound: directive parsing
+│   │   └── parser_test.go
+│   │
+│   ├── solver/            # Verifies constraints at call sites
+│   │   ├── solver.go      # Main entry: Check(sets), CheckFile(set, src)
+│   │   ├── calls.go       # Call site extraction and checking
+│   │   ├── assumes.go     # Assumes handling, context building
+│   │   ├── literal.go     # Literal value checking (numbers, nil, strings)
+│   │   ├── fact.go        # Fact/Context representation
+│   │   ├── returns.go     # Return statement checking
+│   │   └── solver_test.go
+│   │
+│   ├── report/            # Output formatting
+│   │   ├── text.go        # Human-readable output with source context
+│   │   ├── json.go        # JSON output
+│   │   └── report_test.go
+│   │
+│   └── config/            # Configuration loading
+│       ├── config.go      # Config struct, defaults
+│       └── load.go        # .gobound.yaml loading
+│
+├── examples/              # Example constrained code
+│   ├── basic/             # Simple single-file example
+│   └── crossfile/         # Cross-file constraint example
+│
+└── docs/
+    ├── plans/             # Design documents
+    └── ROADMAP.md         # Future improvements roadmap
+```
+
+### Key Data Flow
+
+```
+Source Files → Parser → ConstraintSets → Solver → Diagnostics → Reporter → Output
+                 ↓                         ↓
+            types.Constraint         types.Diagnostic
+```
+
+---
+
+## Testing Infrastructure
+
+### Test File Locations
+
+| Package | Test File | What It Tests |
+|---------|-----------|---------------|
+| `pkg/parser` | `parser_test.go` | Constraint extraction, expression parsing |
+| `pkg/solver` | `solver_test.go` | Constraint verification, literal checking |
+| `pkg/report` | `report_test.go` | Output formatting |
+| `cmd/gobound` | `main_test.go` | CLI integration, end-to-end |
+
+### Running Tests
+
+```bash
+# Run all tests
+go test ./...
+
+# Run tests with verbose output
+go test ./... -v
+
+# Run specific package tests
+go test ./pkg/solver/... -v
+
+# Run specific test by name
+go test ./pkg/solver/... -run TestCheckCallSite -v
+
+# Run tests with coverage
+go test ./... -cover
+
+# Generate coverage report
+go test ./... -coverprofile=coverage.out
+go tool cover -html=coverage.out
+```
+
+### Test Helpers
+
+**Solver tests** use inline source code:
+```go
+func TestSomething(t *testing.T) {
+    src := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+    needsPositive(-1)  // should error
+}
+`
+    cs, _ := parser.Parse("test.go", []byte(src))
+    diags := solver.CheckFile(cs, []byte(src))
+
+    if len(diags) == 0 {
+        t.Error("expected diagnostic")
+    }
+}
+```
+
+**CLI tests** build and run the actual binary:
+```go
+func TestCLI_Check(t *testing.T) {
+    binPath := buildGobound(t)  // builds to temp dir
+    stdout, stderr, exitCode := runGobound(t, binPath, "check", "testdata/violations.go")
+
+    if exitCode != 2 {
+        t.Errorf("expected exit code 2, got %d", exitCode)
+    }
+}
+```
+
+---
+
+## How to Add Tests
+
+### 1. Adding Parser Tests
+
+Location: `pkg/parser/parser_test.go`
+
+```go
+func TestParse_YourNewFeature(t *testing.T) {
+    src := `package test
+
+// requires: your_constraint_here
+func example(param Type) {}
+`
+    cs, err := Parse("test.go", []byte(src))
+    if err != nil {
+        t.Fatalf("parse error: %v", err)
+    }
+
+    // Check constraints were extracted
+    if len(cs.Constraints) != 1 {
+        t.Errorf("expected 1 constraint, got %d", len(cs.Constraints))
+    }
+
+    // Check constraint properties
+    c := cs.Constraints[0]
+    if c.Variable != "expected" {
+        t.Errorf("expected variable 'expected', got %q", c.Variable)
+    }
+}
+```
+
+### 2. Adding Solver Tests
+
+Location: `pkg/solver/solver_test.go`
+
+```go
+func TestYourFeature_Description(t *testing.T) {
+    src := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+    needsPositive(5)   // should pass
+    needsPositive(-1)  // should fail
+}
+`
+    cs, _ := parser.Parse("test.go", []byte(src))
+    diags := CheckFile(cs, []byte(src))
+
+    // Count errors vs warnings
+    errors := 0
+    for _, d := range diags {
+        if d.Level == "error" {
+            errors++
+        }
+    }
+
+    if errors != 1 {
+        t.Errorf("expected 1 error, got %d", errors)
+    }
+}
+```
+
+### 3. Adding CLI Integration Tests
+
+Location: `cmd/gobound/main_test.go`
+
+```go
+func TestCLI_YourFeature(t *testing.T) {
+    binPath := buildGobound(t)
+
+    // Create test file
+    tmpDir := t.TempDir()
+    testFile := filepath.Join(tmpDir, "test.go")
+    code := `package test
+// your test code here
+`
+    if err := os.WriteFile(testFile, []byte(code), 0644); err != nil {
+        t.Fatal(err)
+    }
+
+    stdout, stderr, exitCode := runGobound(t, binPath, "check", testFile)
+
+    // Assert expected behavior
+    if exitCode != 0 {
+        t.Errorf("expected exit 0, got %d\nstdout: %s\nstderr: %s",
+            exitCode, stdout, stderr)
+    }
+}
+```
+
+### 4. Test Data Files
+
+For reusable test fixtures, add files to `testdata/` directories:
+- `pkg/solver/testdata/` - Solver test fixtures
+- `cmd/gobound/testdata/` - CLI test fixtures
+
+---
+
+## Gobound Constraint Comments
+
+**IMPORTANT:** Every function you create MUST have appropriate gobound constraint comments.
+
+### Comment Syntax
+
+```go
+// requires: param != nil           - Precondition on parameter
+// requires: x > 0                  - Numeric constraint
+// requires: len(s) > 0             - Length constraint
+// returns: result != nil           - Postcondition on return value
+// returns: err == nil              - Error guarantee
+// assumes: x > 0                   - Local assumption (inside function body)
+```
+
+### When to Add Constraints
+
+| Situation | Constraint Type | Example |
+|-----------|-----------------|---------|
+| Pointer parameter | `requires: p != nil` | `func Process(p *Config)` |
+| Slice/map parameter | `requires: items != nil` | `func Handle(items []Item)` |
+| Numeric bounds | `requires: x > 0` | `func Sqrt(x float64)` |
+| Non-empty string | `requires: s != ""` | `func Parse(s string)` |
+| Factory function | `returns: result != nil` | `func NewFoo() *Foo` |
+| Builder pattern | `returns: b != nil` | `func (b *Builder) Add() *Builder` |
+
+### Examples
+
+**Pointer parameters:**
+```go
+// Process handles configuration.
+//
+// requires: cfg != nil
+func Process(cfg *Config) error {
+    // ...
+}
+```
+
+**Slice parameters:**
+```go
+// Sum calculates the sum of values.
+//
+// requires: values != nil
+// requires: len(values) > 0
+func Sum(values []int) int {
+    // ...
+}
+```
+
+**Factory functions:**
+```go
+// NewContext creates an empty context.
+//
+// returns: ctx != nil
+func NewContext() *Context {
+    return &Context{Facts: make([]Fact, 0)}
+}
+```
+
+**Multiple constraints:**
+```go
+// BuildMap creates a constraint map from source.
+//
+// requires: src != nil
+// requires: filename != ""
+// returns: result != nil (when err == nil)
+func BuildMap(filename string, src []byte) (map[string]Constraint, error) {
+    // ...
+}
+```
+
+**Using assumes inside functions:**
+```go
+func ProcessData(data []byte) {
+    if len(data) == 0 {
+        return
+    }
+    // assumes: len(data) > 0
+    process(data)  // now the solver knows data is non-empty
+}
+```
+
+### Verifying Your Constraints
+
+After adding constraints, verify them:
+
+```bash
+# Check your package
+go run ./cmd/gobound check ./pkg/yourpackage/...
+
+# Check all packages
+go run ./cmd/gobound check ./pkg/... ./cmd/...
+```
+
+---
+
+## Definition of Done
+
+**A task is NOT complete until ALL of the following are true:**
+
+### Code Quality
+- [ ] Code compiles: `go build ./...` succeeds
+- [ ] All tests pass: `go test ./...` passes
+- [ ] No regressions: Existing tests still pass
+
+### Gobound Constraints
+- [ ] **Every new function has appropriate gobound comments**
+- [ ] Self-check passes: `go run ./cmd/gobound check ./pkg/... ./cmd/...` shows no errors
+- [ ] Warnings are acceptable (document any intentional ones with `// gobound:ignore`)
+
+### Documentation
+- [ ] Public functions have doc comments
+- [ ] Complex logic has inline comments
+- [ ] New features documented in README if user-facing
+
+### Git
+- [ ] Changes are committed with descriptive message
+- [ ] Commit message follows format: `type: description`
+- [ ] No untracked files that should be committed
+
+### Task Tracking
+- [ ] Task marked `[x]` in TODO.md or AGENTS.md
+- [ ] Any blockers documented in BLOCKERS.md
+
+### Checklist Template
+
+Copy this for each task:
+
+```markdown
+## Task: [Name]
+
+### Pre-Implementation
+- [ ] Read task requirements
+- [ ] Understand acceptance criteria
+- [ ] Mark task `[→]` in progress
+
+### Implementation
+- [ ] Write failing tests first (TDD)
+- [ ] Implement the feature
+- [ ] Add gobound constraints to new functions
+- [ ] Make tests pass
+
+### Verification
 - [ ] `go build ./...` succeeds
-- [ ] `go test ./...` passes with >80% coverage
-- [ ] `gobound check ./examples/basic/` works
-- [ ] README.md is complete
-- [ ] No open items in BLOCKERS.md
+- [ ] `go test ./...` passes
+- [ ] `go run ./cmd/gobound check ./pkg/... ./cmd/...` shows no new errors
+- [ ] Manual testing (if applicable)
+
+### Completion
+- [ ] Commit changes
+- [ ] Mark task `[x]` complete
+```
+
+---
+
+## Future Work
+
+See `docs/ROADMAP.md` for the complete list of v2+ improvements including:
+- Non-nil expression tracking (`[]byte()`, `make()`, `&{}`)
+- Return constraint propagation
+- Conditional returns (`returns: x != nil (when err == nil)`)
+- Assignment tracking
+- Method receiver constraints
+- And 20+ more improvements
+
+Each roadmap task includes context, requirements, acceptance criteria, and anti-patterns to avoid.
