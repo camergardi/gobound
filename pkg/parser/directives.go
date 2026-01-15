@@ -200,9 +200,13 @@ func ParseIgnoreDirectives(filename string, src []byte) ([]IgnoreDirective, erro
 				File: filename,
 			}
 
-			// Parse the ignore kind
+			// Parse the ignore kind (strip any trailing comment after " - ")
 			kindStr := strings.TrimPrefix(text, "gobound:ignore")
 			kindStr = strings.TrimSpace(kindStr)
+			// Handle "gobound:ignore all - some comment" format
+			if idx := strings.Index(kindStr, " -"); idx != -1 {
+				kindStr = strings.TrimSpace(kindStr[:idx])
+			}
 			if kindStr == "all" {
 				directive.Kind = "all"
 			} else if kindStr == "uncertain" || kindStr == "" {

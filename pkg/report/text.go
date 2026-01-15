@@ -15,7 +15,8 @@ import (
 // sourceCache caches file contents to avoid re-reading files
 var sourceCache = make(map[string][]string)
 
-// getSourceLines returns the lines of a source file, using cache if available
+// getSourceLines returns the lines of a source file, using cache if available.
+// Returns nil if file cannot be read.
 func getSourceLines(filePath string) []string {
 	if lines, ok := sourceCache[filePath]; ok {
 		return lines

@@ -11,6 +11,9 @@ import (
 
 // Parse extracts constraints from a Go source file.
 // Returns ConstraintSet and any parse errors.
+//
+// requires: src != nil
+// returns: cs != nil (when err == nil)
 func Parse(filename string, src []byte) (*types.ConstraintSet, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)

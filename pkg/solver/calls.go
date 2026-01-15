@@ -29,6 +29,8 @@ type CallSite struct {
 
 // CheckCallSite checks if the arguments at a call site satisfy the callee's requires constraints.
 // Returns diagnostics for violations and warnings.
+//
+// requires: ctx != nil
 func CheckCallSite(call CallSite, funcConstraints FuncConstraints, ctx *Context) []types.Diagnostic {
 	var diagnostics []types.Diagnostic
 
@@ -321,6 +323,8 @@ func impliesViolation(fact Fact, constraintOp string, constraintVal int64) bool 
 }
 
 // ExtractCallSites parses Go source and extracts all function call sites.
+//
+// requires: src != nil
 func ExtractCallSites(filename string, src []byte) ([]CallSite, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
@@ -390,6 +394,9 @@ func exprToString(expr ast.Expr, src []byte) string {
 }
 
 // BuildFuncConstraintsMap builds a map of function name to constraints from constraint sets.
+//
+// requires: src != nil
+// returns: result != nil (when err == nil)
 func BuildFuncConstraintsMap(sets []*types.ConstraintSet, filename string, src []byte) (map[string]FuncConstraints, error) {
 	result := make(map[string]FuncConstraints)
 

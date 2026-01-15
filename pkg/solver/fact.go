@@ -34,6 +34,8 @@ type Context struct {
 }
 
 // NewContext creates an empty context.
+//
+// returns: ctx != nil
 func NewContext() *Context {
 	return &Context{Facts: make([]Fact, 0)}
 }
@@ -44,6 +46,8 @@ func (c *Context) AddFact(f Fact) {
 }
 
 // Clone creates a copy of the context (for branching analysis).
+//
+// returns: ctx != nil
 func (c *Context) Clone() *Context {
 	newFacts := make([]Fact, len(c.Facts))
 	copy(newFacts, c.Facts)

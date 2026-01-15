@@ -26,6 +26,8 @@ type jsonConstraint struct {
 // Returns a JSON array of diagnostics.
 // Empty array [] for no diagnostics.
 // Output is a single line (not pretty-printed).
+//
+// returns: data != nil (when err == nil)
 func FormatJSON(diagnostics []types.Diagnostic) ([]byte, error) {
 	if len(diagnostics) == 0 {
 		return []byte("[]"), nil

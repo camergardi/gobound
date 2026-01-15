@@ -19,6 +19,8 @@ type checkCmd struct {
 }
 
 // newCheckCmd creates a new check command.
+//
+// returns: cmd != nil
 func newCheckCmd() *checkCmd {
 	return &checkCmd{
 		warnLevel: "warn",
@@ -126,16 +128,24 @@ func (c *checkCmd) run(args []string) int {
 }
 
 // applyIgnoreDirectives filters out diagnostics that are suppressed by gobound:ignore directives.
+// Checks both the constraint definition location and the call site for ignore directives.
+//
+// requires: ignoreMap != nil
 func (c *checkCmd) applyIgnoreDirectives(diagnostics []types.Diagnostic, ignoreMap *parser.IgnoreMap) []types.Diagnostic {
 	var result []types.Diagnostic
 
 	for _, d := range diagnostics {
-		// Check if this diagnostic should be ignored
-		// The ignore applies to the constraint line, not the call site
+		// Check if this diagnostic should be ignored at the constraint definition
 		constraintLine := d.Constraint.Line
 		if constraintLine > 0 && ignoreMap.ShouldIgnore(d.Constraint.File, constraintLine, d.Level) {
 			continue // Skip this diagnostic
 		}
+
+		// Also check if the call site has an ignore directive
+		if d.Line > 0 && ignoreMap.ShouldIgnore(d.File, d.Line, d.Level) {
+			continue // Skip this diagnostic
+		}
+
 		result = append(result, d)
 	}
 

@@ -9,6 +9,8 @@ import (
 
 // Check verifies constraints in the given files.
 // Returns diagnostics (errors and warnings). Always returns a non-nil slice.
+//
+// returns: diagnostics != nil
 func Check(sets []*types.ConstraintSet) []types.Diagnostic {
 	// Initialize as empty slice (not nil) for consistent API
 	diagnostics := make([]types.Diagnostic, 0)
@@ -65,6 +67,10 @@ func Check(sets []*types.ConstraintSet) []types.Diagnostic {
 
 // CheckFileWithGlobalMap verifies constraints in a single file using a global constraints map.
 // This enables checking calls to functions defined in other files.
+//
+// requires: set != nil
+// requires: src != nil
+// requires: globalFuncConstraints != nil
 func CheckFileWithGlobalMap(set *types.ConstraintSet, src []byte, globalFuncConstraints map[string]FuncConstraints) []types.Diagnostic {
 	var diagnostics []types.Diagnostic
 
@@ -138,6 +144,9 @@ func checkFunctionCallsGlobal(set *types.ConstraintSet, src []byte, globalFuncCo
 }
 
 // CheckFile verifies constraints in a single file.
+//
+// requires: set != nil
+// requires: src != nil
 func CheckFile(set *types.ConstraintSet, src []byte) []types.Diagnostic {
 	var diagnostics []types.Diagnostic
 

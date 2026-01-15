@@ -48,6 +48,8 @@ func ConstraintToFact(constraint types.Constraint) Fact {
 
 // ApplyAssumesToContext adds assumes constraints as facts to the context.
 // Constraints are applied in order, so later assumes override earlier ones.
+//
+// requires: ctx != nil
 func ApplyAssumesToContext(ctx *Context, assumes []types.Constraint) {
 	for _, c := range assumes {
 		fact := ConstraintToFact(c)
@@ -91,6 +93,8 @@ func GetAssumesBeforeLine(assumes []types.Constraint, targetLine int) []types.Co
 // This includes:
 // - requires constraints (function preconditions)
 // - assumes constraints that appear before this line
+//
+// returns: ctx != nil
 func BuildContextForLine(funcConstraints FuncConstraints, assumes []types.Constraint, targetLine int) *Context {
 	ctx := NewContext()
 
@@ -123,6 +127,9 @@ type FuncBodyInfo struct {
 }
 
 // ExtractFuncBodyInfo extracts function body line information from source.
+//
+// requires: src != nil
+// returns: result != nil (when err == nil)
 func ExtractFuncBodyInfo(filename string, src []byte) (map[string]FuncBodyInfo, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)

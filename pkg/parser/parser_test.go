@@ -335,6 +335,7 @@ func TestParseEdgeCase_EmptySource(t *testing.T) {
 	})
 
 	t.Run("nil source returns error", func(t *testing.T) {
+		// gobound:ignore all - intentionally testing nil handling
 		_, err := Parse("test.go", nil)
 		if err == nil {
 			t.Error("expected error for nil source")
