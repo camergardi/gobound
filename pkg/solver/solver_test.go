@@ -3910,10 +3910,10 @@ func someFunc() error { return nil }
 		cs, _ := parseSource("test.go", src)
 		diags := CheckFile(cs, []byte(src))
 
-		// Count warnings for the needsNoError call
+		// Count warnings for the needsNoError call (line 8 in this source)
 		warnings := 0
 		for _, d := range diags {
-			if d.Line == 9 && d.Level == "warning" { // needsNoError(err) call line
+			if d.Line == 8 && d.Level == "warning" { // needsNoError(err) call line
 				warnings++
 			}
 		}
