@@ -707,7 +707,7 @@ In v1, this is simple: if there's an `assumes: X` before a call, and the call re
 
 ### 1.4.1 Implement Text Output Format 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Human-readable output similar to `go vet`.
 
@@ -744,7 +744,7 @@ path/to/file.go:23:9: warning: cannot prove constraint: ptr != nil
 
 ### 1.4.2 Implement JSON Output Format 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Machine-readable output for CI and editor integration.
 
@@ -784,7 +784,7 @@ path/to/file.go:23:9: warning: cannot prove constraint: ptr != nil
 
 ### 1.4.3 Reporter Unit Tests 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **File paths:**
 - `pkg/report/report_test.go`
@@ -805,7 +805,7 @@ path/to/file.go:23:9: warning: cannot prove constraint: ptr != nil
 
 ### 1.5.1 Implement Basic CLI Structure 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** The `gobound check` command that ties everything together.
 
@@ -861,7 +861,7 @@ func main() {
 
 ### 1.5.2 Implement File Pattern Expansion 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Handle `./...` patterns like Go tools do.
 
@@ -893,7 +893,7 @@ file.go      → single file
 
 ### 1.5.3 CLI Integration Tests 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** End-to-end tests of the full CLI.
 
@@ -918,7 +918,7 @@ file.go      → single file
 
 ### 1.6.1 Implement Config File Loading 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Load project-level configuration from `.gobound.yaml`.
 
@@ -953,7 +953,7 @@ exclude:
 
 ### 1.6.2 Implement Per-File Override 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Allow files to override project-level settings.
 
@@ -981,7 +981,7 @@ package critical
 
 ### 1.6.3 Implement Ignore Directive 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Allow suppressing specific diagnostics.
 
@@ -1006,7 +1006,7 @@ func process(cfg *Config) {}
 
 ### 1.7.1 Write README.md 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **File paths:**
 - `README.md`
@@ -1025,7 +1025,7 @@ func process(cfg *Config) {}
 
 ### 1.7.2 Add Example Project 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **File paths:**
 - `examples/basic/main.go`
@@ -1042,7 +1042,7 @@ func process(cfg *Config) {}
 
 ### 1.7.3 Phase 1 Complete Validation 👤C
 
-**Status:** [ ]
+**Status:** [x]
 
 **Context:** Verify all Phase 1 requirements are met.
 
