@@ -10,7 +10,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 1.2 | Propagate Return Constraints to Callers | ✅ Done |
 | 1.3 | Parse Conditional Return Constraints | ⬜ TODO |
 | 1.4 | Error-Path Awareness | ✅ Done |
-| 1.5 | String Literal Non-Empty Recognition | ⬜ TODO |
+| 1.5 | String Literal Non-Empty Recognition | ✅ Done |
 | 2.1 | Assignment Tracking | ✅ Done |
 | 2.2 | Method Receiver Nil Checks | ✅ Done |
 | 2.3 | `len()` Constraint Verification | ✅ Done |
@@ -22,9 +22,9 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 4.1 | Bulk Ignore Directives | ⬜ TODO |
 | 4.2 | Better Error Messages with Call Chain | ✅ Done |
 | 4.3 | Auto-Fix Suggestions | ✅ Done |
-| 4.4 | IDE Integration (LSP Server) | ⬜ TODO |
+| 4.4 | IDE Integration (via go/analysis) | ✅ Done |
 
-**Completed: 7/17 tasks (41%)**
+**Completed: 9/17 tasks (53%)**
 
 ---
 
@@ -299,7 +299,7 @@ Add `// assumes: err == nil` implicitly after error-check-and-return patterns.
 
 ---
 
-### Task 1.5: String Literal Non-Empty Recognition
+### Task 1.5: String Literal Non-Empty Recognition ✅ DONE
 
 **Context:**
 String literals like `"hello"` are obviously non-empty, but v1 doesn't recognize this.
@@ -663,15 +663,16 @@ Add a `Suggestion` field to `Diagnostic` and populate it with actionable advice.
 
 ---
 
-### Task 4.4: IDE Integration (LSP Server)
+### Task 4.4: IDE Integration (via go/analysis) ✅ DONE
 
 **Context:**
 Real-time constraint checking in editors.
 
 **Implementation:**
-Create `cmd/gobound-lsp/` that implements Language Server Protocol.
-
-**This is a significant feature requiring separate design.**
+Instead of a custom LSP server, IDE integration is achieved through the standard `go/analysis` framework:
+- `go vet -vettool=$(which gobound) ./...`
+- Works with gopls, VS Code, GoLand, Neovim, Emacs
+- See `docs/ide-integration.md` for complete setup guide
 
 ---
 
@@ -679,9 +680,9 @@ Create `cmd/gobound-lsp/` that implements Language Server Protocol.
 
 **Recommended sequence:**
 
-1. **v1.1 (Quick Wins):**
+1. **v1.1 (Quick Wins):** (partial)
    - Task 1.1: Non-nil expressions (biggest impact)
-   - Task 1.5: String literals
+   - ~~Task 1.5: String literals~~ ✅
    - Task 4.1: Bulk ignore
 
 2. **v1.2 (Return Propagation):** ✅ COMPLETE
@@ -700,7 +701,10 @@ Create `cmd/gobound-lsp/` that implements Language Server Protocol.
    - ~~Task 4.2: Better error messages~~ ✅
    - ~~Task 4.3: Auto-fix suggestions~~ ✅
 
-6. **v3.0 (Advanced):**
+6. **v2.3 (IDE Integration):** ✅ COMPLETE
+   - ~~Task 4.4: IDE integration via go/analysis~~ ✅
+
+7. **v3.0 (Advanced):**
    - Task 3.1: Stdlib knowledge
    - Task 3.2: Ensures
    - Task 3.3: Cross-package
