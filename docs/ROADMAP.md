@@ -1,0 +1,733 @@
+# Gobound Roadmap
+
+This document contains the complete roadmap for gobound improvements discovered through self-dogfooding. Each task includes context, requirements, acceptance criteria, and implementation guidance.
+
+## Current State (v1)
+
+**What v1 does:**
+- Parses `// requires:`, `// returns:`, `// assumes:` comments
+- Checks literal arguments against constraints (e.g., `needsPositive(-1)` → error)
+- Tracks facts from `requires` and `assumes` within a function
+- Cross-file constraint checking within the same package
+- Ignore directives (`// gobound:ignore`, `// gobound:ignore all`)
+- JSON and text output formats
+- Exit codes: 0 (clean), 1 (warnings), 2 (errors)
+
+**What v1 cannot do:**
+- Track values through assignments (`x := 5; f(x)`)
+- Recognize built-in non-nil expressions (`[]byte()`, `make()`, `&{}`)
+- Propagate return constraints to callers
+- Understand error-handling patterns
+- Parse conditional returns (`returns: x != nil (when err == nil)`)
+
+**Self-dogfooding results:**
+- 81 warnings when checking gobound's own code
+- 0 errors (after adding appropriate ignore directives)
+- Most warnings are "cannot prove" for cases v1 doesn't track
+
+---
+
+## Task Categories
+
+### Priority 1: High Impact (Would eliminate 65+ warnings)
+
+### Priority 2: Medium Impact (Common patterns)
+
+### Priority 3: Advanced Features
+
+### Priority 4: Developer Experience
+
+---
+
+## Priority 1 Tasks
+
+### Task 1.1: Track Built-in Non-Nil Expressions
+
+**Context:**
+When checking `Parse(file, []byte(src))`, gobound warns "cannot prove constraint: src != nil" even though `[]byte()` always returns a non-nil slice.
+
+**Current behavior:**
+```go
+// requires: data != nil
+func Process(data []byte) {}
+
+func caller() {
+    Process([]byte("hello"))  // WARNING: cannot prove data != nil
+}
+```
+
+**Expected behavior:**
+```go
+func caller() {
+    Process([]byte("hello"))  // PASS: []byte() always returns non-nil
+}
+```
+
+**Expressions that are always non-nil:**
+| Expression | Example | Reason |
+|------------|---------|--------|
+| `[]byte(string)` | `[]byte("hi")` | Conversion always succeeds |
+| `[]T{...}` | `[]int{1,2,3}` | Slice literal |
+| `make([]T, n)` | `make([]int, 10)` | Make never returns nil for slices |
+| `make(map[K]V)` | `make(map[string]int)` | Make never returns nil for maps |
+| `make(chan T)` | `make(chan int)` | Make never returns nil for channels |
+| `new(T)` | `new(int)` | New always returns non-nil pointer |
+| `&T{}` | `&Config{}` | Address-of always non-nil |
+| `&variable` | `&x` | Address-of always non-nil |
+| `func literal` | `func() {}` | Function literals are non-nil |
+
+**Implementation location:** `pkg/solver/literal.go`
+
+**Implementation approach:**
+1. In `IsLiteral()`, recognize these patterns
+2. Add new function `IsNonNilExpression(expr string) bool`
+3. In `checkArgument()` (calls.go), check `IsNonNilExpression()` before returning Unknown
+4. For nil constraints (`!= nil`), return `Satisfied` if expression is non-nil
+
+**Files to modify:**
+- `pkg/solver/literal.go` - Add `IsNonNilExpression()`
+- `pkg/solver/calls.go` - Use it in `checkArgument()`
+
+**Acceptance criteria:**
+- [ ] `Process([]byte("x"))` passes for `requires: data != nil`
+- [ ] `Process(make([]int, 5))` passes
+- [ ] `Process(&Config{})` passes
+- [ ] `Process(new(int))` passes
+- [ ] All existing tests still pass
+- [ ] Self-dogfooding warnings reduced by ~40
+
+**Anti-patterns to avoid:**
+- Don't try to evaluate the expressions, just pattern match
+- Don't modify the parser, this is solver-level logic
+- Don't break existing literal checking (numbers, nil, strings)
+
+---
+
+### Task 1.2: Propagate Return Constraints to Callers
+
+**Context:**
+When `NewContext()` has `// returns: ctx != nil`, callers should know the returned value is non-nil.
+
+**Current behavior:**
+```go
+// returns: ctx != nil
+func NewContext() *Context {
+    return &Context{Facts: make([]Fact, 0)}
+}
+
+func caller() {
+    ctx := NewContext()
+    CheckCallSite(call, fc, ctx)  // WARNING: cannot prove ctx != nil
+}
+```
+
+**Expected behavior:**
+```go
+func caller() {
+    ctx := NewContext()
+    CheckCallSite(call, fc, ctx)  // PASS: NewContext guarantees ctx != nil
+}
+```
+
+**Implementation approach:**
+1. When processing a file, build a map of `funcName → returns constraints`
+2. When encountering assignment `x := SomeFunc()`, check if `SomeFunc` has return constraints
+3. Add those constraints as facts about `x` in the context
+4. Handle multiple return values: `x, err := SomeFunc()` - apply constraints to respective variables
+
+**Key insight:**
+The return constraint `returns: result != nil` means the *first* return value satisfies that constraint. Need to map return constraint variables to actual assignment targets.
+
+**Files to modify:**
+- `pkg/solver/calls.go` - Extract return constraints when building func map
+- `pkg/solver/assumes.go` - New function to apply return constraints to assignments
+- `pkg/solver/solver.go` - Wire it together
+
+**New data needed:**
+```go
+type FuncConstraints struct {
+    Name       string
+    Requires   []types.Constraint
+    Returns    []types.Constraint  // Already exists
+    ParamNames []string
+    ReturnNames []string  // NEW: names of return values for mapping
+}
+```
+
+**Acceptance criteria:**
+- [ ] `ctx := NewContext()` followed by use of `ctx` doesn't warn for `!= nil`
+- [ ] Works for functions in same file
+- [ ] Works for functions in different files (same package)
+- [ ] Multiple return values handled correctly
+- [ ] Self-dogfooding warnings reduced by ~25
+
+**Anti-patterns to avoid:**
+- Don't assume return variable names match - map by position
+- Don't break cross-file constraint checking
+- Don't try to track through multiple assignments yet (that's task 2.1)
+
+---
+
+### Task 1.3: Parse Conditional Return Constraints
+
+**Context:**
+Go functions often return `(result, error)` where result is only valid when error is nil. The syntax `returns: x != nil (when err == nil)` should express this.
+
+**Current behavior:**
+```go
+// returns: cs != nil (when err == nil)
+func Parse(filename string, src []byte) (*ConstraintSet, error)
+```
+The `(when err == nil)` part is not parsed - it's treated as part of the constraint text and fails to match.
+
+**Expected behavior:**
+The parser should extract:
+- Constraint: `cs != nil`
+- Condition: `err == nil`
+
+And the solver should only require `cs != nil` when the caller has checked `err == nil`.
+
+**Implementation approach:**
+
+1. **Parser changes** (`pkg/parser/expr.go`):
+```go
+type Constraint struct {
+    // ... existing fields ...
+    Condition *Constraint  // NEW: optional condition for when this applies
+}
+```
+
+2. **Parse the condition:**
+```go
+// Match pattern: "returns: X (when Y)"
+// Extract X as main constraint, Y as condition
+```
+
+3. **Solver changes:**
+When checking return constraint propagation, only add the fact if:
+- There's no condition, OR
+- The condition is satisfied in the current context
+
+**Acceptance criteria:**
+- [ ] `returns: x != nil (when err == nil)` parses correctly
+- [ ] Condition is stored in Constraint struct
+- [ ] Solver respects condition when propagating
+- [ ] `if err != nil { return }` followed by use of result doesn't warn
+- [ ] Backward compatible - constraints without conditions still work
+
+**Anti-patterns to avoid:**
+- Don't change the comment syntax, just parse it better
+- Don't require conditions - they're optional
+- Don't try to infer conditions automatically (yet)
+
+---
+
+### Task 1.4: Error-Path Awareness
+
+**Context:**
+Go's error handling pattern creates implicit facts: after `if err != nil { return }`, the error-free path knows certain things are valid.
+
+**Current behavior:**
+```go
+src, err := os.ReadFile(file)
+if err != nil {
+    continue
+}
+Parse(file, src)  // WARNING: cannot prove src != nil
+```
+
+**Expected behavior:**
+```go
+src, err := os.ReadFile(file)
+if err != nil {
+    continue  // After this, we're on the success path
+}
+Parse(file, src)  // PASS: on success path, src is valid
+```
+
+**Implementation approach:**
+
+This is complex and may be deferred to v3. A simpler v2 approach:
+
+1. Recognize the pattern `x, err := f(); if err != nil { return/continue/break }`
+2. After the if block, add fact `err == nil` to context
+3. Combine with Task 1.3 to propagate conditional returns
+
+**Simpler alternative for v2:**
+Add `// assumes: err == nil` implicitly after error-check-and-return patterns.
+
+**Files to modify:**
+- `pkg/solver/assumes.go` - Detect error check patterns
+- `pkg/solver/solver.go` - Apply implicit assumes
+
+**Acceptance criteria:**
+- [ ] After `if err != nil { return }`, `err == nil` is known
+- [ ] Combined with conditional returns, this eliminates most warnings
+- [ ] Doesn't break existing assumes behavior
+- [ ] Works with `return`, `continue`, `break`, `panic`
+
+**Anti-patterns to avoid:**
+- Don't try to do full control flow analysis
+- Don't modify the AST, work with what the parser gives
+- Start simple - exact pattern matching, not general inference
+
+---
+
+### Task 1.5: String Literal Non-Empty Recognition
+
+**Context:**
+String literals like `"hello"` are obviously non-empty, but v1 doesn't recognize this.
+
+**Current behavior:**
+```go
+// requires: s != ""
+func needsNonEmpty(s string) {}
+
+func caller() {
+    needsNonEmpty("hello")  // WARNING: cannot prove s != ""
+}
+```
+
+**Expected behavior:**
+```go
+func caller() {
+    needsNonEmpty("hello")  // PASS: "hello" != ""
+}
+```
+
+**Implementation location:** `pkg/solver/literal.go`
+
+**Implementation approach:**
+1. In `checkStringLiteral()`, handle `!= ""` operator
+2. If literal is `"..."` with length > 2 (has content), it's non-empty
+3. Return `Satisfied` for `!= ""` when string has content
+
+**Current code in literal.go:**
+```go
+func checkStringLiteral(literalValue, constraintValue, operator string) CheckResult {
+    // ... existing code only handles == and != for specific values
+}
+```
+
+**Add:**
+```go
+// Handle non-empty check
+if constraintValue == `""` && operator == "!=" {
+    // Any string literal with content is non-empty
+    if len(litStr) > 0 {
+        return Satisfied
+    }
+    return Violated
+}
+```
+
+**Acceptance criteria:**
+- [ ] `needsNonEmpty("hello")` passes
+- [ ] `needsNonEmpty("")` fails (correctly)
+- [ ] `needsNonEmpty("x")` passes (single char)
+- [ ] Existing string tests still pass
+
+**Anti-patterns to avoid:**
+- Don't change how string equality works
+- Don't try to handle string concatenation
+- Handle the empty string check specifically, not general comparisons
+
+---
+
+## Priority 2 Tasks
+
+### Task 2.1: Assignment Tracking
+
+**Context:**
+When a variable is assigned a known value, that fact should propagate to uses.
+
+**Current behavior:**
+```go
+x := 5
+needsPositive(x)  // WARNING: cannot prove x > 0
+```
+
+**Expected behavior:**
+```go
+x := 5
+needsPositive(x)  // PASS: x == 5, and 5 > 0
+```
+
+**Implementation approach:**
+1. When parsing function bodies, track simple assignments: `x := literal` or `x = literal`
+2. Add facts to context: `x == value`
+3. In constraint checking, if we know `x == 5` and need `x > 0`, evaluate `5 > 0`
+
+**Scope for v2:**
+- Only track direct literal assignments
+- Don't track assignments from function calls (covered by Task 1.2)
+- Don't track through control flow (if/else branches)
+
+**Files to modify:**
+- `pkg/solver/calls.go` - New function to extract assignments
+- `pkg/solver/assumes.go` - Add assignment facts to context
+- `pkg/solver/fact.go` - May need new fact types
+
+**Acceptance criteria:**
+- [ ] `x := 5; needsPositive(x)` passes
+- [ ] `x := -1; needsPositive(x)` fails (correctly)
+- [ ] `x := nil; needsNonNil(x)` fails (correctly)
+- [ ] Reassignment updates fact: `x := 5; x = -1; needsPositive(x)` fails
+
+**Anti-patterns to avoid:**
+- Don't try to track through conditionals in v2
+- Don't track slice/map element assignments
+- Keep it simple: direct variable = literal only
+
+---
+
+### Task 2.2: Method Receiver Nil Checks
+
+**Context:**
+Method receivers can be nil, which causes panics. We should be able to constrain them.
+
+**Current behavior:**
+No way to express or check receiver constraints.
+
+**Expected behavior:**
+```go
+// The receiver is implicitly a parameter
+// We could use: requires: c != nil
+// Or a new syntax: receiver != nil
+func (c *Context) AddFact(f Fact) {
+    c.Facts = append(c.Facts, f)  // Panics if c is nil
+}
+```
+
+**Design decision needed:**
+How to express receiver constraints?
+- Option A: `// requires: c != nil` (use receiver name)
+- Option B: `// requires: receiver != nil` (special keyword)
+- Option C: `// method-requires: != nil` (new directive type)
+
+**Recommendation:** Option A - use receiver name, it's already in the signature.
+
+**Implementation approach:**
+1. When parsing method constraints, include receiver as first "parameter"
+2. Extract receiver name from `func (name Type) Method()`
+3. Check calls like `ctx.AddFact(f)` - the receiver `ctx` must satisfy constraints
+
+**Files to modify:**
+- `pkg/parser/extract.go` - Extract receiver name
+- `pkg/solver/calls.go` - Include receiver in call site checking
+
+**Acceptance criteria:**
+- [ ] `// requires: c != nil` on method is parsed
+- [ ] `ctx.AddFact(f)` is checked (ctx must be non-nil)
+- [ ] `nil.AddFact(f)` fails (if we can detect it)
+- [ ] Works with pointer and value receivers
+
+**Anti-patterns to avoid:**
+- Don't create new syntax if existing works
+- Don't break function constraint parsing
+
+---
+
+### Task 2.3: `len()` Constraint Verification
+
+**Context:**
+Constraints like `requires: len(s) > 0` should be checkable against literals.
+
+**Current behavior:**
+```go
+// requires: len(s) > 0
+func needsNonEmptySlice(s []int) {}
+
+func caller() {
+    needsNonEmptySlice([]int{1, 2, 3})  // WARNING: cannot prove len(s) > 0
+}
+```
+
+**Expected behavior:**
+```go
+func caller() {
+    needsNonEmptySlice([]int{1, 2, 3})  // PASS: len is 3, 3 > 0
+}
+```
+
+**Implementation approach:**
+1. When argument is slice/array/string literal, count elements
+2. For constraints with `len(param)`, substitute actual length
+3. Evaluate the resulting numeric constraint
+
+**Files to modify:**
+- `pkg/solver/literal.go` - Add `GetLiteralLength(expr string) (int, bool)`
+- `pkg/solver/calls.go` - Handle `len()` constraints specially
+
+**Acceptance criteria:**
+- [ ] `needsNonEmptySlice([]int{1,2,3})` passes for `len(s) > 0`
+- [ ] `needsNonEmptySlice([]int{})` fails for `len(s) > 0`
+- [ ] Works with string literals: `"hello"` has len 5
+- [ ] Works with array literals
+
+**Anti-patterns to avoid:**
+- Don't try to track len through variables
+- Don't handle runtime-computed lengths
+- Only handle literal expressions
+
+---
+
+### Task 2.4: Map Existence Checks
+
+**Context:**
+The Go pattern `if v, ok := m[k]; ok { use(v) }` guarantees v is valid.
+
+**Current behavior:**
+No tracking of map-ok patterns.
+
+**Expected behavior:**
+```go
+if cfg, ok := configs[name]; ok {
+    ProcessConfig(cfg)  // PASS: cfg is valid because ok is true
+}
+```
+
+**Implementation approach:**
+1. Recognize the pattern `v, ok := m[k]`
+2. Inside the `if ok { }` block, add fact that v is the "found" value
+3. For non-nil constraints, if map value type is pointer, v != nil when ok
+
+**Note:** This is complex and may require control flow awareness. Consider deferring to v3.
+
+**Simpler v2 alternative:**
+Support explicit assumes: `// assumes: cfg != nil` inside the if block.
+
+---
+
+### Task 2.5: Type Assertion Tracking
+
+**Context:**
+Type assertions with ok check guarantee the value is of that type.
+
+**Current behavior:**
+No tracking.
+
+**Expected behavior:**
+```go
+if s, ok := x.(string); ok {
+    needsNonEmpty(s)  // s is definitely a string
+}
+```
+
+**Implementation:** Similar to Task 2.4 - defer to v3 or use explicit assumes.
+
+---
+
+## Priority 3 Tasks (Advanced)
+
+### Task 3.1: Standard Library Knowledge
+
+**Context:**
+Common stdlib functions have known behaviors that could be built-in.
+
+**Examples:**
+| Function | Guarantee |
+|----------|-----------|
+| `os.ReadFile` | Returns `([]byte, error)` - bytes non-nil when err == nil |
+| `json.Marshal` | Returns `([]byte, error)` |
+| `strings.Split` | Always returns non-nil slice |
+| `fmt.Sprintf` | Always returns non-empty string (unless format is "") |
+
+**Implementation approach:**
+1. Create `pkg/stdlib/facts.go` with built-in knowledge
+2. Load these facts when checking calls to stdlib functions
+3. Make it extensible for user-defined external constraints
+
+**This is a v3+ feature.**
+
+---
+
+### Task 3.2: Ensures (Post-conditions)
+
+**Context:**
+Post-conditions describe what's true after a function returns successfully.
+
+**Syntax proposal:**
+```go
+// ensures: len(c.Facts) > old(len(c.Facts))
+func (c *Context) AddFact(f Fact) {
+    c.Facts = append(c.Facts, f)
+}
+```
+
+**This is a v3+ feature requiring significant infrastructure.**
+
+---
+
+### Task 3.3: Cross-Package Constraints
+
+**Context:**
+Currently constraints only work within a package. Cross-package would require:
+1. Serializing constraints to a file (JSON, protobuf)
+2. Loading constraints when importing a package
+3. Checking calls across package boundaries
+
+**This is a v3+ feature.**
+
+---
+
+## Priority 4 Tasks (Developer Experience)
+
+### Task 4.1: Bulk Ignore Directives
+
+**Context:**
+Sometimes you want to ignore a whole file or section.
+
+**Proposed syntax:**
+```go
+// gobound:ignore-file          - ignore all diagnostics in this file
+// gobound:ignore-next N        - ignore diagnostics on next N lines
+// gobound:ignore-block start   - start ignoring
+// gobound:ignore-block end     - stop ignoring
+```
+
+**Files to modify:**
+- `pkg/parser/directives.go` - Parse new directive types
+- `cmd/gobound/check.go` - Apply them
+
+**Acceptance criteria:**
+- [ ] `// gobound:ignore-file` at top ignores all
+- [ ] `// gobound:ignore-next 3` ignores lines +1, +2, +3
+- [ ] Block directives work for arbitrary sections
+
+---
+
+### Task 4.2: Better Error Messages with Call Chain
+
+**Context:**
+When a constraint is violated through multiple calls, show the chain.
+
+**Current:**
+```
+caller.go:5: error: constraint violated: x > 0
+```
+
+**Proposed:**
+```
+caller.go:5: error: constraint violated: x > 0
+  in call to: Process(value)
+  which requires: x > 0 (defined at api.go:10)
+  argument 'value' has value: -1
+```
+
+**Files to modify:**
+- `pkg/solver/calls.go` - Collect more context
+- `pkg/report/text.go` - Format enhanced messages
+
+---
+
+### Task 4.3: Auto-Fix Suggestions
+
+**Context:**
+When gobound detects a warning, suggest a fix.
+
+**Example output:**
+```
+caller.go:5: warning: cannot prove constraint: x > 0
+  suggestion: add '// assumes: x > 0' on line 4 if you've validated x
+```
+
+**Implementation:**
+Add a `Suggestion` field to `Diagnostic` and populate it with actionable advice.
+
+---
+
+### Task 4.4: IDE Integration (LSP Server)
+
+**Context:**
+Real-time constraint checking in editors.
+
+**Implementation:**
+Create `cmd/gobound-lsp/` that implements Language Server Protocol.
+
+**This is a significant feature requiring separate design.**
+
+---
+
+## Implementation Order
+
+**Recommended sequence:**
+
+1. **v1.1 (Quick Wins):**
+   - Task 1.1: Non-nil expressions (biggest impact)
+   - Task 1.5: String literals
+   - Task 4.1: Bulk ignore
+
+2. **v1.2 (Return Propagation):**
+   - Task 1.2: Return constraint propagation
+   - Task 1.3: Conditional returns
+
+3. **v2.0 (Assignment Tracking):**
+   - Task 2.1: Assignment tracking
+   - Task 1.4: Error-path awareness
+
+4. **v2.1 (Methods & Length):**
+   - Task 2.2: Method receivers
+   - Task 2.3: len() constraints
+
+5. **v3.0 (Advanced):**
+   - Task 3.1: Stdlib knowledge
+   - Task 3.2: Ensures
+   - Task 3.3: Cross-package
+
+---
+
+## Testing Strategy
+
+For each task:
+
+1. **Add test cases first** (TDD)
+2. **Test in isolation** before integration
+3. **Run self-dogfooding** after each task to measure improvement
+4. **Track warning count** - should decrease with each task
+
+**Baseline metrics:**
+- v1.0: 81 warnings on self-check
+- Target v1.1: ~40 warnings (after Task 1.1)
+- Target v1.2: ~15 warnings (after Tasks 1.2, 1.3)
+- Target v2.0: ~5 warnings (after Tasks 2.1, 1.4)
+
+---
+
+## Code Style Guidelines
+
+When implementing tasks:
+
+1. **Don't break existing tests** - run `go test ./...` frequently
+2. **Keep changes focused** - one task per PR
+3. **Add tests first** - write failing test, then implement
+4. **Document new features** - update README and code comments
+5. **Run self-dogfooding** - `go run ./cmd/gobound check ./pkg/... ./cmd/...`
+6. **Measure improvement** - track warning count before/after
+
+---
+
+## Files Reference
+
+**Parser:**
+- `pkg/parser/parser.go` - Main entry point
+- `pkg/parser/extract.go` - Extracts constraints from AST
+- `pkg/parser/expr.go` - Parses constraint expressions
+- `pkg/parser/directives.go` - Parses gobound: directives
+
+**Solver:**
+- `pkg/solver/solver.go` - Main entry point
+- `pkg/solver/calls.go` - Checks function call sites
+- `pkg/solver/assumes.go` - Handles assumes and context
+- `pkg/solver/literal.go` - Literal value checking
+- `pkg/solver/fact.go` - Fact/context representation
+- `pkg/solver/returns.go` - Return statement checking
+
+**Report:**
+- `pkg/report/text.go` - Human-readable output
+- `pkg/report/json.go` - JSON output
+
+**CLI:**
+- `cmd/gobound/main.go` - Entry point
+- `cmd/gobound/check.go` - Check command
+- `cmd/gobound/files.go` - File expansion
