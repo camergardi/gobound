@@ -12,10 +12,11 @@ import (
 
 // FuncConstraints holds the constraints for a function.
 type FuncConstraints struct {
-	Name       string             // Function name
-	Requires   []types.Constraint // requires constraints by parameter name
-	Returns    []types.Constraint // returns constraints
-	ParamNames []string           // Parameter names in order
+	Name        string             // Function name
+	Requires    []types.Constraint // requires constraints by parameter name
+	Returns     []types.Constraint // returns constraints
+	ParamNames  []string           // Parameter names in order
+	ReturnNames []string           // Return value names in order (may be empty for unnamed returns)
 }
 
 // CallSite represents a function call and its arguments.
@@ -483,8 +484,9 @@ func BuildFuncConstraintsMap(sets []*types.ConstraintSet, filename string, src [
 		return nil, err
 	}
 
-	// First, collect all function declarations and their parameter names
+	// First, collect all function declarations and their parameter/return names
 	funcParams := make(map[string][]string)
+	funcReturns := make(map[string][]string)
 	ast.Inspect(file, func(n ast.Node) bool {
 		fn, ok := n.(*ast.FuncDecl)
 		if !ok {
@@ -500,6 +502,22 @@ func BuildFuncConstraintsMap(sets []*types.ConstraintSet, filename string, src [
 			}
 		}
 		funcParams[fn.Name.Name] = params
+
+		// Collect return value names
+		var returns []string
+		if fn.Type.Results != nil {
+			for _, field := range fn.Type.Results.List {
+				if len(field.Names) > 0 {
+					for _, name := range field.Names {
+						returns = append(returns, name.Name)
+					}
+				} else {
+					// Unnamed return - use empty string placeholder
+					returns = append(returns, "")
+				}
+			}
+		}
+		funcReturns[fn.Name.Name] = returns
 		return true
 	})
 
@@ -535,8 +553,9 @@ func BuildFuncConstraintsMap(sets []*types.ConstraintSet, filename string, src [
 			fc, exists := result[funcName]
 			if !exists {
 				fc = FuncConstraints{
-					Name:       funcName,
-					ParamNames: funcParams[funcName],
+					Name:        funcName,
+					ParamNames:  funcParams[funcName],
+					ReturnNames: funcReturns[funcName],
 				}
 			}
 

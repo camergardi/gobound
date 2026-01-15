@@ -20,6 +20,11 @@ type ReturnStmt struct {
 
 // CheckReturnStmt checks if a return statement satisfies the function's returns constraints.
 // Returns diagnostics for violations and warnings.
+//
+// For conditional constraints like `returns: result != nil (when err == nil)`:
+// - If the condition is satisfied, the constraint is checked
+// - If the condition is NOT satisfied, the constraint is skipped
+// - If the condition cannot be evaluated, the constraint is checked with a warning
 func CheckReturnStmt(ret ReturnStmt, funcConstraints FuncConstraints, ctx *Context) []types.Diagnostic {
 	var diagnostics []types.Diagnostic
 
@@ -32,6 +37,16 @@ func CheckReturnStmt(ret ReturnStmt, funcConstraints FuncConstraints, ctx *Conte
 	// For v1, we assume the "result" variable refers to the first return value
 	// or we match by position
 	for _, constraint := range returns {
+		// Check if this constraint has a condition
+		if constraint.Condition != nil {
+			condResult := evaluateConditionAgainstReturns(constraint.Condition, ret.Values, funcConstraints.ReturnNames)
+			if condResult == ConditionFalse {
+				// Condition is not satisfied, skip this constraint
+				continue
+			}
+			// If ConditionTrue or ConditionUnknown, continue checking the constraint
+		}
+
 		// Get the return value to check
 		var returnValue string
 		if len(ret.Values) > 0 {
@@ -77,6 +92,78 @@ func CheckReturnStmt(ret ReturnStmt, funcConstraints FuncConstraints, ctx *Conte
 	}
 
 	return diagnostics
+}
+
+// ConditionResult represents whether a condition is satisfied.
+type ConditionResult int
+
+const (
+	ConditionUnknown ConditionResult = iota
+	ConditionTrue
+	ConditionFalse
+)
+
+// evaluateConditionAgainstReturns evaluates a condition constraint against actual return values.
+// For example, for condition `err == nil` with return values ["result", "nil"], and
+// returnNames ["result", "err"], this checks if the value at err's position equals nil.
+//
+// requires: cond != nil
+func evaluateConditionAgainstReturns(cond *types.Constraint, returnValues []string, returnNames []string) ConditionResult {
+	// Find the position of the condition variable in return names
+	condVarPos := -1
+	for i, name := range returnNames {
+		if name == cond.Variable {
+			condVarPos = i
+			break
+		}
+	}
+
+	// If the condition variable isn't a named return, try common patterns
+	if condVarPos == -1 {
+		// Common pattern: "err" refers to the last return value in Go's (result, error) pattern
+		if cond.Variable == "err" && len(returnValues) >= 2 {
+			condVarPos = len(returnValues) - 1
+		}
+	}
+
+	if condVarPos == -1 || condVarPos >= len(returnValues) {
+		return ConditionUnknown // Can't find the condition variable
+	}
+
+	// Get the actual return value at the condition variable's position
+	actualValue := returnValues[condVarPos]
+
+	// Evaluate the condition
+	// For `err == nil`, check if actualValue is "nil"
+	// For `err != nil`, check if actualValue is not "nil"
+	switch cond.Operator {
+	case "==":
+		if actualValue == cond.Value {
+			return ConditionTrue
+		}
+		// If actualValue is a variable (not literal "nil"), we can't be sure
+		if actualValue != cond.Value && IsLiteral(actualValue) {
+			return ConditionFalse
+		}
+		// actualValue is a variable, we don't know its value
+		// If it's returning a variable named "err", it's likely not nil
+		if cond.Value == "nil" && actualValue != "nil" {
+			// Returning a variable where nil is expected - likely non-nil
+			return ConditionFalse
+		}
+		return ConditionUnknown
+
+	case "!=":
+		if actualValue == cond.Value {
+			return ConditionFalse
+		}
+		if actualValue != cond.Value && IsLiteral(actualValue) {
+			return ConditionTrue
+		}
+		return ConditionUnknown
+	}
+
+	return ConditionUnknown
 }
 
 // checkReturnValue checks if a return value satisfies a constraint.

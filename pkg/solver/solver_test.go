@@ -4050,3 +4050,256 @@ func TestApplyErrorChecksToContext(t *testing.T) {
 		}
 	})
 }
+
+// TestEvaluateConditionAgainstReturns tests the condition evaluation for return constraints.
+func TestEvaluateConditionAgainstReturns(t *testing.T) {
+	tests := []struct {
+		name         string
+		condition    *types.Constraint
+		returnValues []string
+		returnNames  []string
+		expected     ConditionResult
+	}{
+		{
+			name: "err == nil, returning nil for error - condition true",
+			condition: &types.Constraint{
+				Variable: "err",
+				Operator: "==",
+				Value:    "nil",
+			},
+			returnValues: []string{"result", "nil"},
+			returnNames:  []string{"result", "err"},
+			expected:     ConditionTrue,
+		},
+		{
+			name: "err == nil, returning error variable - condition false",
+			condition: &types.Constraint{
+				Variable: "err",
+				Operator: "==",
+				Value:    "nil",
+			},
+			returnValues: []string{"nil", "err"},
+			returnNames:  []string{"result", "err"},
+			expected:     ConditionFalse,
+		},
+		{
+			name: "err != nil, returning error variable - condition unknown",
+			condition: &types.Constraint{
+				Variable: "err",
+				Operator: "!=",
+				Value:    "nil",
+			},
+			returnValues: []string{"nil", "err"},
+			returnNames:  []string{"result", "err"},
+			expected:     ConditionUnknown,
+		},
+		{
+			name: "err == nil with unnamed returns, uses last position",
+			condition: &types.Constraint{
+				Variable: "err",
+				Operator: "==",
+				Value:    "nil",
+			},
+			returnValues: []string{"cs", "nil"},
+			returnNames:  []string{"", ""},
+			expected:     ConditionTrue,
+		},
+		{
+			name: "err == nil with unnamed returns, error variable - condition false",
+			condition: &types.Constraint{
+				Variable: "err",
+				Operator: "==",
+				Value:    "nil",
+			},
+			returnValues: []string{"nil", "err"},
+			returnNames:  []string{"", ""},
+			expected:     ConditionFalse,
+		},
+		{
+			name: "condition variable not found - unknown",
+			condition: &types.Constraint{
+				Variable: "unknown",
+				Operator: "==",
+				Value:    "nil",
+			},
+			returnValues: []string{"result", "nil"},
+			returnNames:  []string{"result", "err"},
+			expected:     ConditionUnknown,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := evaluateConditionAgainstReturns(tt.condition, tt.returnValues, tt.returnNames)
+			if result != tt.expected {
+				t.Errorf("expected %v, got %v", tt.expected, result)
+			}
+		})
+	}
+}
+
+// TestCheckReturnStmt_ConditionalConstraints tests that conditional return constraints
+// are only checked when the condition is satisfied.
+func TestCheckReturnStmt_ConditionalConstraints(t *testing.T) {
+	t.Run("skips constraint when condition is false (error path)", func(t *testing.T) {
+		// Simulate: returns: result != nil (when err == nil)
+		// with: return nil, err
+		ret := ReturnStmt{
+			FuncName: "Parse",
+			Values:   []string{"nil", "err"},
+			File:     "test.go",
+			Line:     10,
+		}
+
+		fc := FuncConstraints{
+			Name:        "Parse",
+			ReturnNames: []string{"result", "err"},
+			Returns: []types.Constraint{
+				{
+					Raw:      "result != nil (when err == nil)",
+					Variable: "result",
+					Operator: "!=",
+					Value:    "nil",
+					Kind:     "returns",
+					Condition: &types.Constraint{
+						Variable: "err",
+						Operator: "==",
+						Value:    "nil",
+					},
+				},
+			},
+		}
+
+		ctx := NewContext()
+		diags := CheckReturnStmt(ret, fc, ctx)
+
+		// Should NOT have any diagnostics because condition is false
+		// (we're returning an error, so err != nil, so condition "err == nil" is false)
+		if len(diags) > 0 {
+			t.Errorf("expected no diagnostics for error path, got %d: %v", len(diags), diags)
+		}
+	})
+
+	t.Run("checks constraint when condition is true (success path)", func(t *testing.T) {
+		// Simulate: returns: result != nil (when err == nil)
+		// with: return nil, nil (returning nil result with no error - violation!)
+		ret := ReturnStmt{
+			FuncName: "Parse",
+			Values:   []string{"nil", "nil"},
+			File:     "test.go",
+			Line:     10,
+		}
+
+		fc := FuncConstraints{
+			Name:        "Parse",
+			ReturnNames: []string{"result", "err"},
+			Returns: []types.Constraint{
+				{
+					Raw:      "result != nil (when err == nil)",
+					Variable: "result",
+					Operator: "!=",
+					Value:    "nil",
+					Kind:     "returns",
+					Condition: &types.Constraint{
+						Variable: "err",
+						Operator: "==",
+						Value:    "nil",
+					},
+				},
+			},
+		}
+
+		ctx := NewContext()
+		diags := CheckReturnStmt(ret, fc, ctx)
+
+		// Should have a violation because condition is true (err == nil)
+		// and we're returning nil for result
+		if len(diags) != 1 {
+			t.Errorf("expected 1 diagnostic for success path violation, got %d", len(diags))
+		}
+		if len(diags) > 0 && diags[0].Level != "error" {
+			t.Errorf("expected error level, got %s", diags[0].Level)
+		}
+	})
+
+	t.Run("checks constraint when condition is true (success path, valid return)", func(t *testing.T) {
+		// Simulate: returns: result != nil (when err == nil)
+		// with: return &Result{}, nil (returning valid result with no error - satisfied)
+		ret := ReturnStmt{
+			FuncName: "Parse",
+			Values:   []string{"&Result{}", "nil"},
+			File:     "test.go",
+			Line:     10,
+		}
+
+		fc := FuncConstraints{
+			Name:        "Parse",
+			ReturnNames: []string{"result", "err"},
+			Returns: []types.Constraint{
+				{
+					Raw:      "result != nil (when err == nil)",
+					Variable: "result",
+					Operator: "!=",
+					Value:    "nil",
+					Kind:     "returns",
+					Condition: &types.Constraint{
+						Variable: "err",
+						Operator: "==",
+						Value:    "nil",
+					},
+				},
+			},
+		}
+
+		ctx := NewContext()
+		diags := CheckReturnStmt(ret, fc, ctx)
+
+		// Should have no errors because &Result{} is non-nil
+		hasError := false
+		for _, d := range diags {
+			if d.Level == "error" {
+				hasError = true
+			}
+		}
+		if hasError {
+			t.Errorf("expected no errors for valid return, got errors")
+		}
+	})
+
+	t.Run("unconditional constraint still works", func(t *testing.T) {
+		// Simulate: returns: result != nil (no condition)
+		// with: return nil
+		ret := ReturnStmt{
+			FuncName: "GetValue",
+			Values:   []string{"nil"},
+			File:     "test.go",
+			Line:     10,
+		}
+
+		fc := FuncConstraints{
+			Name:        "GetValue",
+			ReturnNames: []string{"result"},
+			Returns: []types.Constraint{
+				{
+					Raw:       "result != nil",
+					Variable:  "result",
+					Operator:  "!=",
+					Value:     "nil",
+					Kind:      "returns",
+					Condition: nil, // No condition
+				},
+			},
+		}
+
+		ctx := NewContext()
+		diags := CheckReturnStmt(ret, fc, ctx)
+
+		// Should have a violation because there's no condition and we return nil
+		if len(diags) != 1 {
+			t.Errorf("expected 1 diagnostic for unconditional constraint, got %d", len(diags))
+		}
+		if len(diags) > 0 && diags[0].Level != "error" {
+			t.Errorf("expected error level, got %s", diags[0].Level)
+		}
+	})
+}
