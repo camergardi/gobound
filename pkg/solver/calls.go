@@ -110,6 +110,20 @@ func checkArgument(argValue string, constraint types.Constraint, ctx *Context) C
 		return CheckLiteral(argValue, constraint)
 	}
 
+	// For != nil constraints, check if the expression is known to be non-nil
+	if constraint.Value == "nil" && constraint.Operator == "!=" {
+		if IsNonNilExpression(argValue) {
+			return Satisfied
+		}
+	}
+
+	// For == nil constraints, check if the expression is known to be non-nil
+	if constraint.Value == "nil" && constraint.Operator == "==" {
+		if IsNonNilExpression(argValue) {
+			return Violated
+		}
+	}
+
 	// If the argument is a variable, check if we have known facts about it
 	return checkVariableAgainstConstraint(argValue, constraint, ctx)
 }

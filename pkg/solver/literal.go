@@ -253,3 +253,115 @@ func ParseNumericValue(value string) (int64, bool) {
 	}
 	return num, true
 }
+
+// IsNonNilExpression checks if an expression is known to always produce a non-nil value.
+// This recognizes Go expressions that cannot produce nil:
+//   - []byte(string) - e.g., []byte("hi")
+//   - []T{...} - slice literals like []int{1,2,3}
+//   - make([]T, n) / make(map[K]V) / make(chan T)
+//   - new(T) - e.g., new(int)
+//   - &T{} - e.g., &Config{}
+//   - &variable - e.g., &x
+//   - func() {} - function literals
+//
+// requires: expr != ""
+func IsNonNilExpression(expr string) bool {
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return false
+	}
+
+	// Address-of expressions: &x, &Config{}, &T{...}
+	// These always produce non-nil pointers
+	if strings.HasPrefix(expr, "&") {
+		return true
+	}
+
+	// new(T) always returns a non-nil pointer
+	if strings.HasPrefix(expr, "new(") && strings.HasSuffix(expr, ")") {
+		return true
+	}
+
+	// make(...) for slices, maps, and channels always returns non-nil
+	if strings.HasPrefix(expr, "make(") && strings.HasSuffix(expr, ")") {
+		return true
+	}
+
+	// Slice/array literals: []T{...}
+	// Pattern: starts with "[" followed by "]" and type, then "{"
+	if isSliceOrArrayLiteral(expr) {
+		return true
+	}
+
+	// Type conversions that produce slices: []byte(...), []rune(...), etc.
+	// Pattern: []T(expr) where T is a type
+	if isSliceConversion(expr) {
+		return true
+	}
+
+	// Map literals: map[K]V{...}
+	// After map[K], there's ]V{, so we look for the pattern ending with }
+	if strings.HasPrefix(expr, "map[") && strings.Contains(expr, "{") && strings.HasSuffix(expr, "}") {
+		return true
+	}
+
+	// Function literals: func(...) { ... }
+	if strings.HasPrefix(expr, "func(") || strings.HasPrefix(expr, "func ") {
+		return true
+	}
+
+	return false
+}
+
+// isSliceOrArrayLiteral checks if expr is a slice or array literal like []int{1,2,3}
+func isSliceOrArrayLiteral(expr string) bool {
+	// Must start with [ and contain ]{
+	if !strings.HasPrefix(expr, "[") {
+		return false
+	}
+	// Find the closing bracket for the type
+	bracketEnd := strings.Index(expr, "]")
+	if bracketEnd == -1 {
+		return false
+	}
+	// After ], there should be a type followed by {
+	rest := expr[bracketEnd+1:]
+	// Skip the type name and look for {
+	braceIdx := strings.Index(rest, "{")
+	if braceIdx == -1 {
+		return false
+	}
+	// Verify there's a matching closing brace
+	if !strings.HasSuffix(expr, "}") {
+		return false
+	}
+	return true
+}
+
+// isSliceConversion checks if expr is a slice conversion like []byte("hi")
+func isSliceConversion(expr string) bool {
+	// Pattern: []T(expr) - must start with [] followed by type, then (...)
+	if !strings.HasPrefix(expr, "[") {
+		return false
+	}
+	if len(expr) < 3 || expr[1] != ']' {
+		return false
+	}
+	// After [], there should be a type followed by (
+	rest := expr[2:]
+	// Find the opening paren
+	parenIdx := strings.Index(rest, "(")
+	if parenIdx == -1 {
+		return false
+	}
+	// There must be a type name between ] and (
+	typeName := rest[:parenIdx]
+	if typeName == "" {
+		return false
+	}
+	// Must end with )
+	if !strings.HasSuffix(expr, ")") {
+		return false
+	}
+	return true
+}

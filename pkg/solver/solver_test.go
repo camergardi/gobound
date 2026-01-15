@@ -1800,3 +1800,254 @@ func TestV1_DeferAndGoroutine(t *testing.T) {
 		}
 	})
 }
+
+// =============================================================================
+// NON-NIL EXPRESSION TESTS (Task 1.1 from ROADMAP.md)
+// =============================================================================
+
+// TestIsNonNilExpression tests detection of expressions that are always non-nil
+func TestIsNonNilExpression(t *testing.T) {
+	tests := []struct {
+		name     string
+		expr     string
+		expected bool
+	}{
+		// Address-of expressions (always non-nil)
+		{"address of variable", "&x", true},
+		{"address of struct literal", "&Config{}", true},
+		{"address of struct with fields", "&Config{Name: \"test\"}", true},
+		{"address of nested struct", "&Outer{Inner: &Inner{}}", true},
+
+		// new() expressions (always non-nil)
+		{"new int", "new(int)", true},
+		{"new struct", "new(Config)", true},
+		{"new with package", "new(pkg.Type)", true},
+
+		// make() expressions (always non-nil for slices, maps, channels)
+		{"make slice", "make([]int, 10)", true},
+		{"make slice with cap", "make([]byte, 0, 100)", true},
+		{"make map", "make(map[string]int)", true},
+		{"make map with size", "make(map[string]int, 100)", true},
+		{"make channel", "make(chan int)", true},
+		{"make buffered channel", "make(chan int, 10)", true},
+
+		// Slice/array literals (always non-nil)
+		{"empty slice literal", "[]int{}", true},
+		{"slice literal with values", "[]int{1, 2, 3}", true},
+		{"byte slice literal", "[]byte{0x00, 0x01}", true},
+		{"string slice literal", "[]string{\"a\", \"b\"}", true},
+		{"array literal", "[3]int{1, 2, 3}", true},
+
+		// Slice conversions (always non-nil)
+		{"[]byte conversion", "[]byte(\"hello\")", true},
+		{"[]byte of variable", "[]byte(s)", true},
+		{"[]rune conversion", "[]rune(\"hello\")", true},
+		{"[]int32 conversion", "[]int32(s)", true},
+
+		// Map literals (always non-nil)
+		{"empty map literal", "map[string]int{}", true},
+		{"map literal with values", "map[string]int{\"a\": 1}", true},
+
+		// Function literals (always non-nil)
+		{"func literal no params", "func() {}", true},
+		{"func literal with params", "func(x int) { return x }", true},
+		{"func literal with return", "func() int { return 1 }", true},
+
+		// Expressions that are NOT always non-nil
+		{"nil literal", "nil", false},
+		{"simple variable", "x", false},
+		{"field access", "obj.field", false},
+		{"function call", "getValue()", false},
+		{"method call", "obj.GetValue()", false},
+		{"map access", "m[key]", false},
+		{"slice index", "s[0]", false},
+		{"channel receive", "<-ch", false},
+		{"type assertion", "x.(string)", false},
+		{"empty string", "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := IsNonNilExpression(tt.expr)
+			if result != tt.expected {
+				t.Errorf("IsNonNilExpression(%q) = %v, want %v", tt.expr, result, tt.expected)
+			}
+		})
+	}
+}
+
+// TestCheckCallSite_NonNilExpressions tests that non-nil expressions satisfy != nil constraints
+func TestCheckCallSite_NonNilExpressions(t *testing.T) {
+	tests := []struct {
+		name          string
+		arg           string
+		wantDiags     int
+		wantLevel     string
+		description   string
+	}{
+		// Should PASS (no diagnostics) - these are always non-nil
+		{
+			name:        "[]byte conversion satisfies != nil",
+			arg:         `[]byte("hello")`,
+			wantDiags:   0,
+			description: "[]byte() always returns non-nil slice",
+		},
+		{
+			name:        "make slice satisfies != nil",
+			arg:         "make([]int, 5)",
+			wantDiags:   0,
+			description: "make([]T, n) always returns non-nil slice",
+		},
+		{
+			name:        "make map satisfies != nil",
+			arg:         "make(map[string]int)",
+			wantDiags:   0,
+			description: "make(map[K]V) always returns non-nil map",
+		},
+		{
+			name:        "&Config{} satisfies != nil",
+			arg:         "&Config{}",
+			wantDiags:   0,
+			description: "&T{} always returns non-nil pointer",
+		},
+		{
+			name:        "new(int) satisfies != nil",
+			arg:         "new(int)",
+			wantDiags:   0,
+			description: "new(T) always returns non-nil pointer",
+		},
+		{
+			name:        "slice literal satisfies != nil",
+			arg:         "[]int{1, 2, 3}",
+			wantDiags:   0,
+			description: "[]T{...} always creates non-nil slice",
+		},
+		{
+			name:        "func literal satisfies != nil",
+			arg:         "func() {}",
+			wantDiags:   0,
+			description: "func(){} always creates non-nil function",
+		},
+		{
+			name:        "&variable satisfies != nil",
+			arg:         "&myVar",
+			wantDiags:   0,
+			description: "&x always returns non-nil pointer",
+		},
+		// Should produce WARNING - these might be nil
+		{
+			name:        "variable produces warning",
+			arg:         "someVar",
+			wantDiags:   1,
+			wantLevel:   "warning",
+			description: "Variable with unknown value produces warning",
+		},
+		{
+			name:        "function call produces warning",
+			arg:         "getValue()",
+			wantDiags:   1,
+			wantLevel:   "warning",
+			description: "Function call with unknown return produces warning",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			call := CallSite{
+				FuncName: "Process",
+				Args:     []string{tt.arg},
+				File:     "test.go",
+				Line:     10,
+				Column:   1,
+			}
+			funcConstraints := FuncConstraints{
+				Name:       "Process",
+				ParamNames: []string{"data"},
+				Requires: []types.Constraint{
+					{Variable: "data", Operator: "!=", Value: "nil", Raw: "data != nil", Kind: "requires"},
+				},
+			}
+
+			ctx := NewContext()
+			diags := CheckCallSite(call, funcConstraints, ctx)
+
+			if len(diags) != tt.wantDiags {
+				t.Errorf("%s: got %d diagnostics, want %d", tt.description, len(diags), tt.wantDiags)
+				for _, d := range diags {
+					t.Logf("  %s: %s", d.Level, d.Message)
+				}
+			}
+
+			if tt.wantDiags > 0 && len(diags) > 0 && tt.wantLevel != "" {
+				if diags[0].Level != tt.wantLevel {
+					t.Errorf("Expected %s level, got %s", tt.wantLevel, diags[0].Level)
+				}
+			}
+		})
+	}
+}
+
+// TestCheckCallSite_NonNilExpressionViolatesEqNil tests that non-nil expressions violate == nil constraints
+func TestCheckCallSite_NonNilExpressionViolatesEqNil(t *testing.T) {
+	tests := []struct {
+		name      string
+		arg       string
+		wantDiags int
+		wantLevel string
+	}{
+		{
+			name:      "&x violates == nil",
+			arg:       "&x",
+			wantDiags: 1,
+			wantLevel: "error",
+		},
+		{
+			name:      "new(int) violates == nil",
+			arg:       "new(int)",
+			wantDiags: 1,
+			wantLevel: "error",
+		},
+		{
+			name:      "make([]int, 5) violates == nil",
+			arg:       "make([]int, 5)",
+			wantDiags: 1,
+			wantLevel: "error",
+		},
+		{
+			name:      "[]byte(s) violates == nil",
+			arg:       "[]byte(s)",
+			wantDiags: 1,
+			wantLevel: "error",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			call := CallSite{
+				FuncName: "ExpectsNil",
+				Args:     []string{tt.arg},
+				File:     "test.go",
+				Line:     10,
+				Column:   1,
+			}
+			funcConstraints := FuncConstraints{
+				Name:       "ExpectsNil",
+				ParamNames: []string{"ptr"},
+				Requires: []types.Constraint{
+					{Variable: "ptr", Operator: "==", Value: "nil", Raw: "ptr == nil", Kind: "requires"},
+				},
+			}
+
+			ctx := NewContext()
+			diags := CheckCallSite(call, funcConstraints, ctx)
+
+			if len(diags) != tt.wantDiags {
+				t.Errorf("got %d diagnostics, want %d", len(diags), tt.wantDiags)
+			}
+
+			if len(diags) > 0 && diags[0].Level != tt.wantLevel {
+				t.Errorf("got level %s, want %s", diags[0].Level, tt.wantLevel)
+			}
+		})
+	}
+}
