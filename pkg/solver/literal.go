@@ -365,3 +365,212 @@ func isSliceConversion(expr string) bool {
 	}
 	return true
 }
+
+// GetLiteralLength calculates the length of a literal expression.
+// Returns the length and true if the expression is a recognized literal with computable length.
+// Supports:
+//   - String literals: "hello" -> 5, "" -> 0
+//   - Slice/array literals: []int{1, 2, 3} -> 3, []int{} -> 0
+//   - Array literals with explicit size: [3]int{1, 2, 3} -> 3
+//
+// requires: expr != ""
+func GetLiteralLength(expr string) (int, bool) {
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return 0, false
+	}
+
+	// String literal: "hello"
+	if strings.HasPrefix(expr, "\"") && strings.HasSuffix(expr, "\"") {
+		// Length is the number of characters in the string (excluding quotes)
+		content := expr[1 : len(expr)-1]
+		// Handle escape sequences - count actual characters
+		return countStringLength(content), true
+	}
+
+	// Raw string literal: `hello`
+	if strings.HasPrefix(expr, "`") && strings.HasSuffix(expr, "`") {
+		content := expr[1 : len(expr)-1]
+		return len(content), true
+	}
+
+	// Slice or array literal: []int{1, 2, 3} or [3]int{1, 2, 3}
+	if strings.HasPrefix(expr, "[") {
+		return getSliceOrArrayLiteralLength(expr)
+	}
+
+	return 0, false
+}
+
+// countStringLength counts the actual length of a string, handling escape sequences.
+// For example, "hello\n" has length 6 (hello + newline).
+func countStringLength(content string) int {
+	length := 0
+	i := 0
+	for i < len(content) {
+		if content[i] == '\\' && i+1 < len(content) {
+			// Escape sequence - counts as one character
+			nextChar := content[i+1]
+			switch nextChar {
+			case 'x': // \xNN - hex escape
+				if i+3 < len(content) {
+					i += 4
+					length++
+					continue
+				}
+			case 'u': // \uNNNN - unicode escape
+				if i+5 < len(content) {
+					i += 6
+					length++
+					continue
+				}
+			case 'U': // \UNNNNNNNN - unicode escape
+				if i+9 < len(content) {
+					i += 10
+					length++
+					continue
+				}
+			case '0', '1', '2', '3', '4', '5', '6', '7': // \NNN - octal escape
+				// Count up to 3 octal digits
+				j := i + 1
+				for j < i+4 && j < len(content) && content[j] >= '0' && content[j] <= '7' {
+					j++
+				}
+				i = j
+				length++
+				continue
+			default: // Simple escapes: \n, \t, \r, \\, \", etc.
+				i += 2
+				length++
+				continue
+			}
+		}
+		i++
+		length++
+	}
+	return length
+}
+
+// getSliceOrArrayLiteralLength extracts the length from a slice or array literal.
+// Examples: []int{1, 2, 3} -> 3, []string{} -> 0, [5]int{1,2,3,4,5} -> 5
+func getSliceOrArrayLiteralLength(expr string) (int, bool) {
+	// Find the closing bracket
+	bracketEnd := strings.Index(expr, "]")
+	if bracketEnd == -1 {
+		return 0, false
+	}
+
+	// Check for array with explicit size: [3]int{...}
+	sizeStr := expr[1:bracketEnd]
+	if sizeStr != "" {
+		// Try to parse as explicit array size
+		size, err := strconv.Atoi(sizeStr)
+		if err == nil && size >= 0 {
+			// Verify this is actually an array literal with {}
+			rest := expr[bracketEnd+1:]
+			if strings.Contains(rest, "{") && strings.HasSuffix(expr, "}") {
+				return size, true
+			}
+		}
+	}
+
+	// Slice literal: []T{...}
+	// Find the opening brace
+	braceStart := strings.Index(expr, "{")
+	if braceStart == -1 || !strings.HasSuffix(expr, "}") {
+		return 0, false
+	}
+
+	// Extract the content between braces
+	content := expr[braceStart+1 : len(expr)-1]
+	content = strings.TrimSpace(content)
+
+	// Empty slice: []int{}
+	if content == "" {
+		return 0, true
+	}
+
+	// Count elements by counting commas (handling nested braces and strings)
+	return countElements(content), true
+}
+
+// countElements counts the number of elements in a comma-separated list,
+// properly handling nested braces, brackets, parentheses, and string literals.
+func countElements(content string) int {
+	if content == "" {
+		return 0
+	}
+
+	count := 1 // At least one element if not empty
+	depth := 0 // Track nesting depth for {}, [], ()
+	inString := false
+	inRawString := false
+	escaped := false
+
+	for i := 0; i < len(content); i++ {
+		c := content[i]
+
+		// Handle escape sequences in strings
+		if inString && !escaped && c == '\\' {
+			escaped = true
+			continue
+		}
+		if escaped {
+			escaped = false
+			continue
+		}
+
+		// Handle string literals
+		if c == '"' && !inRawString {
+			inString = !inString
+			continue
+		}
+		if c == '`' && !inString {
+			inRawString = !inRawString
+			continue
+		}
+
+		// Skip content inside strings
+		if inString || inRawString {
+			continue
+		}
+
+		// Track nesting depth
+		switch c {
+		case '{', '[', '(':
+			depth++
+		case '}', ']', ')':
+			depth--
+		case ',':
+			// Only count commas at the top level
+			if depth == 0 {
+				count++
+			}
+		}
+	}
+
+	return count
+}
+
+// CheckLenConstraint checks if an argument satisfies a len() constraint.
+// constraintVar is the len(param) form, argExpr is the actual argument expression.
+// Returns Satisfied, Violated, or Unknown.
+//
+// requires: constraintVar != ""
+// requires: argExpr != ""
+func CheckLenConstraint(constraintVar, argExpr, operator, constraintValue string) CheckResult {
+	// Get the literal length of the argument
+	argLength, ok := GetLiteralLength(argExpr)
+	if !ok {
+		return Unknown
+	}
+
+	// Parse the constraint value as a number
+	conVal, err := strconv.ParseInt(constraintValue, 10, 64)
+	if err != nil {
+		return Unknown
+	}
+
+	// Compare the argument length against the constraint value
+	return checkIntComparison(int64(argLength), conVal, operator)
+}

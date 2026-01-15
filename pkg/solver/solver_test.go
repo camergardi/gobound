@@ -2788,3 +2788,782 @@ func findOperator(s, op string) int {
 	}
 	return -1
 }
+
+// TestGetLiteralLength tests the GetLiteralLength function
+func TestGetLiteralLength(t *testing.T) {
+	tests := []struct {
+		name     string
+		expr     string
+		wantLen  int
+		wantOk   bool
+	}{
+		// String literals
+		{"empty string", `""`, 0, true},
+		{"simple string", `"hello"`, 5, true},
+		{"single char", `"x"`, 1, true},
+		{"string with spaces", `"hello world"`, 11, true},
+		{"string with newline escape", `"hello\n"`, 6, true},
+		{"string with tab escape", `"hello\t"`, 6, true},
+		{"string with multiple escapes", `"a\n\t\r"`, 4, true},
+
+		// Raw string literals
+		{"empty raw string", "``", 0, true},
+		{"raw string", "`hello`", 5, true},
+		{"raw string with newline chars", "`hello\\n`", 7, true}, // Raw strings don't interpret escapes
+
+		// Slice literals
+		{"empty slice", "[]int{}", 0, true},
+		{"slice with 1 element", "[]int{1}", 1, true},
+		{"slice with 3 elements", "[]int{1, 2, 3}", 3, true},
+		{"slice with spaces", "[]int{1,2,3}", 3, true},
+		{"slice of strings", `[]string{"a", "b", "c"}`, 3, true},
+		{"slice with nested braces", "[]Config{{Name: \"a\"}, {Name: \"b\"}}", 2, true},
+
+		// Array literals
+		{"empty array", "[0]int{}", 0, true},
+		{"array with 3 elements", "[3]int{1, 2, 3}", 3, true},
+		{"array with explicit size", "[5]int{1, 2, 3, 4, 5}", 5, true},
+
+		// Non-literals (should return false)
+		{"variable", "someVar", 0, false},
+		{"function call", "len(x)", 0, false},
+		{"empty", "", 0, false},
+		{"identifier", "mySlice", 0, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotLen, gotOk := GetLiteralLength(tt.expr)
+			if gotOk != tt.wantOk {
+				t.Errorf("GetLiteralLength(%q) ok = %v, want %v", tt.expr, gotOk, tt.wantOk)
+			}
+			if gotOk && gotLen != tt.wantLen {
+				t.Errorf("GetLiteralLength(%q) len = %d, want %d", tt.expr, gotLen, tt.wantLen)
+			}
+		})
+	}
+}
+
+// TestCheckLenConstraint tests the CheckLenConstraint function
+func TestCheckLenConstraint(t *testing.T) {
+	tests := []struct {
+		name            string
+		constraintVar   string
+		argExpr         string
+		operator        string
+		constraintValue string
+		expected        CheckResult
+	}{
+		// Slice literal tests
+		{"slice len 3 > 0", "len(s)", "[]int{1, 2, 3}", ">", "0", Satisfied},
+		{"slice len 0 > 0", "len(s)", "[]int{}", ">", "0", Violated},
+		{"slice len 3 >= 3", "len(s)", "[]int{1, 2, 3}", ">=", "3", Satisfied},
+		{"slice len 3 >= 4", "len(s)", "[]int{1, 2, 3}", ">=", "4", Violated},
+		{"slice len 3 == 3", "len(s)", "[]int{1, 2, 3}", "==", "3", Satisfied},
+		{"slice len 3 == 2", "len(s)", "[]int{1, 2, 3}", "==", "2", Violated},
+		{"slice len 3 != 0", "len(s)", "[]int{1, 2, 3}", "!=", "0", Satisfied},
+		{"slice len 0 != 0", "len(s)", "[]int{}", "!=", "0", Violated},
+		{"slice len 3 < 5", "len(s)", "[]int{1, 2, 3}", "<", "5", Satisfied},
+		{"slice len 3 < 3", "len(s)", "[]int{1, 2, 3}", "<", "3", Violated},
+		{"slice len 3 <= 3", "len(s)", "[]int{1, 2, 3}", "<=", "3", Satisfied},
+		{"slice len 3 <= 2", "len(s)", "[]int{1, 2, 3}", "<=", "2", Violated},
+
+		// String literal tests
+		{"string len 5 > 0", "len(s)", `"hello"`, ">", "0", Satisfied},
+		{"empty string len > 0", "len(s)", `""`, ">", "0", Violated},
+		{"string len 5 == 5", "len(s)", `"hello"`, "==", "5", Satisfied},
+		{"string len 5 != 0", "len(s)", `"hello"`, "!=", "0", Satisfied},
+		{"string len 5 < 10", "len(s)", `"hello"`, "<", "10", Satisfied},
+
+		// Variable (unknown)
+		{"variable is unknown", "len(s)", "someVar", ">", "0", Unknown},
+		{"function call is unknown", "len(s)", "getSlice()", ">", "0", Unknown},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := CheckLenConstraint(tt.constraintVar, tt.argExpr, tt.operator, tt.constraintValue)
+			if result != tt.expected {
+				t.Errorf("CheckLenConstraint(%q, %q, %q, %q) = %v, want %v",
+					tt.constraintVar, tt.argExpr, tt.operator, tt.constraintValue, result, tt.expected)
+			}
+		})
+	}
+}
+
+// TestCheckFile_LenConstraint tests end-to-end len() constraint checking
+func TestCheckFile_LenConstraint(t *testing.T) {
+	t.Run("slice literal satisfies len > 0", func(t *testing.T) {
+		src := `package test
+
+// requires: len(s) > 0
+func needsNonEmpty(s []int) {}
+
+func caller() {
+	needsNonEmpty([]int{1, 2, 3})
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 0 {
+			t.Errorf("Expected 0 diagnostics for satisfied len constraint, got %d: %v", len(diags), diags)
+		}
+	})
+
+	t.Run("empty slice violates len > 0", func(t *testing.T) {
+		src := `package test
+
+// requires: len(s) > 0
+func needsNonEmpty(s []int) {}
+
+func caller() {
+	needsNonEmpty([]int{})
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 1 {
+			t.Errorf("Expected 1 diagnostic for violated len constraint, got %d", len(diags))
+		}
+		if len(diags) > 0 && diags[0].Level != "error" {
+			t.Errorf("Expected error level, got %s", diags[0].Level)
+		}
+	})
+
+	t.Run("string literal satisfies len > 0", func(t *testing.T) {
+		src := `package test
+
+// requires: len(s) > 0
+func needsNonEmpty(s string) {}
+
+func caller() {
+	needsNonEmpty("hello")
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 0 {
+			t.Errorf("Expected 0 diagnostics for satisfied len constraint, got %d: %v", len(diags), diags)
+		}
+	})
+
+	t.Run("empty string violates len > 0", func(t *testing.T) {
+		src := `package test
+
+// requires: len(s) > 0
+func needsNonEmpty(s string) {}
+
+func caller() {
+	needsNonEmpty("")
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 1 {
+			t.Errorf("Expected 1 diagnostic for violated len constraint, got %d", len(diags))
+		}
+		if len(diags) > 0 && diags[0].Level != "error" {
+			t.Errorf("Expected error level, got %s", diags[0].Level)
+		}
+	})
+
+	t.Run("slice satisfies len >= 3", func(t *testing.T) {
+		src := `package test
+
+// requires: len(items) >= 3
+func needsAtLeastThree(items []string) {}
+
+func caller() {
+	needsAtLeastThree([]string{"a", "b", "c", "d"})
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 0 {
+			t.Errorf("Expected 0 diagnostics for satisfied len >= 3, got %d: %v", len(diags), diags)
+		}
+	})
+
+	t.Run("slice violates len >= 3", func(t *testing.T) {
+		src := `package test
+
+// requires: len(items) >= 3
+func needsAtLeastThree(items []string) {}
+
+func caller() {
+	needsAtLeastThree([]string{"a", "b"})
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 1 {
+			t.Errorf("Expected 1 diagnostic for violated len >= 3, got %d", len(diags))
+		}
+	})
+
+	t.Run("unknown variable produces warning", func(t *testing.T) {
+		src := `package test
+
+// requires: len(s) > 0
+func needsNonEmpty(s []int) {}
+
+func caller(data []int) {
+	needsNonEmpty(data)
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 1 {
+			t.Errorf("Expected 1 diagnostic for unknown variable, got %d", len(diags))
+		}
+		if len(diags) > 0 && diags[0].Level != "warning" {
+			t.Errorf("Expected warning level, got %s", diags[0].Level)
+		}
+	})
+
+	t.Run("array literal satisfies len constraint", func(t *testing.T) {
+		src := `package test
+
+// requires: len(arr) == 3
+func needsThreeElements(arr [3]int) {}
+
+func caller() {
+	needsThreeElements([3]int{1, 2, 3})
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 0 {
+			t.Errorf("Expected 0 diagnostics for satisfied array len constraint, got %d: %v", len(diags), diags)
+		}
+	})
+
+	t.Run("string with exact length", func(t *testing.T) {
+		src := `package test
+
+// requires: len(s) == 5
+func needsFiveChars(s string) {}
+
+func caller() {
+	needsFiveChars("hello")
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 0 {
+			t.Errorf("Expected 0 diagnostics for satisfied exact len constraint, got %d: %v", len(diags), diags)
+		}
+	})
+}
+
+// TestExtractLiteralAssignments tests extraction of literal assignments from source
+func TestExtractLiteralAssignments(t *testing.T) {
+	t.Run("extracts integer assignment", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	x := 5
+}
+`
+		assignments, err := ExtractLiteralAssignments("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("ExtractLiteralAssignments failed: %v", err)
+		}
+
+		if len(assignments) != 1 {
+			t.Fatalf("Expected 1 assignment, got %d", len(assignments))
+		}
+
+		if assignments[0].Variable != "x" {
+			t.Errorf("Expected variable 'x', got '%s'", assignments[0].Variable)
+		}
+		if assignments[0].Value != "5" {
+			t.Errorf("Expected value '5', got '%s'", assignments[0].Value)
+		}
+	})
+
+	t.Run("extracts negative integer assignment", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	x := -1
+}
+`
+		assignments, err := ExtractLiteralAssignments("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("ExtractLiteralAssignments failed: %v", err)
+		}
+
+		if len(assignments) != 1 {
+			t.Fatalf("Expected 1 assignment, got %d", len(assignments))
+		}
+
+		if assignments[0].Value != "-1" {
+			t.Errorf("Expected value '-1', got '%s'", assignments[0].Value)
+		}
+	})
+
+	t.Run("extracts nil assignment", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	ptr := nil
+}
+`
+		assignments, err := ExtractLiteralAssignments("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("ExtractLiteralAssignments failed: %v", err)
+		}
+
+		if len(assignments) != 1 {
+			t.Fatalf("Expected 1 assignment, got %d", len(assignments))
+		}
+
+		if assignments[0].Variable != "ptr" {
+			t.Errorf("Expected variable 'ptr', got '%s'", assignments[0].Variable)
+		}
+		if assignments[0].Value != "nil" {
+			t.Errorf("Expected value 'nil', got '%s'", assignments[0].Value)
+		}
+	})
+
+	t.Run("extracts string literal assignment", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	s := "hello"
+}
+`
+		assignments, err := ExtractLiteralAssignments("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("ExtractLiteralAssignments failed: %v", err)
+		}
+
+		if len(assignments) != 1 {
+			t.Fatalf("Expected 1 assignment, got %d", len(assignments))
+		}
+
+		if assignments[0].Variable != "s" {
+			t.Errorf("Expected variable 's', got '%s'", assignments[0].Variable)
+		}
+		if assignments[0].Value != `"hello"` {
+			t.Errorf("Expected value '\"hello\"', got '%s'", assignments[0].Value)
+		}
+	})
+
+	t.Run("extracts multiple assignments", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	x := 5
+	y := 10
+}
+`
+		assignments, err := ExtractLiteralAssignments("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("ExtractLiteralAssignments failed: %v", err)
+		}
+
+		if len(assignments) != 2 {
+			t.Fatalf("Expected 2 assignments, got %d", len(assignments))
+		}
+	})
+
+	t.Run("extracts reassignment", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	x := 5
+	x = -1
+}
+`
+		assignments, err := ExtractLiteralAssignments("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("ExtractLiteralAssignments failed: %v", err)
+		}
+
+		if len(assignments) != 2 {
+			t.Fatalf("Expected 2 assignments (initial and reassignment), got %d", len(assignments))
+		}
+
+		// First assignment should be x = 5
+		if assignments[0].Value != "5" {
+			t.Errorf("Expected first value '5', got '%s'", assignments[0].Value)
+		}
+		// Second assignment should be x = -1
+		if assignments[1].Value != "-1" {
+			t.Errorf("Expected second value '-1', got '%s'", assignments[1].Value)
+		}
+	})
+
+	t.Run("skips non-literal assignments", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	x := getVal()
+	y := a + b
+}
+
+func getVal() int { return 5 }
+`
+		assignments, err := ExtractLiteralAssignments("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("ExtractLiteralAssignments failed: %v", err)
+		}
+
+		// The code in caller() has no literal assignments (x := getVal() and y := a + b are not literals)
+		// Note: return statements are not tracked by ExtractLiteralAssignments
+		if len(assignments) != 0 {
+			t.Errorf("Expected 0 assignments (function calls and binary exprs are not literals), got %d", len(assignments))
+		}
+	})
+}
+
+// TestLiteralAssignmentTracking_EndToEnd tests full assignment tracking integration
+func TestLiteralAssignmentTracking_EndToEnd(t *testing.T) {
+	t.Run("x := 5 followed by needsPositive(x) passes", func(t *testing.T) {
+		src := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+	x := 5
+	needsPositive(x)
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 0 {
+			t.Errorf("Expected 0 diagnostics for x := 5; needsPositive(x), got %d: %v", len(diags), diags)
+		}
+	})
+
+	t.Run("x := -1 followed by needsPositive(x) fails correctly", func(t *testing.T) {
+		src := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+	x := -1
+	needsPositive(x)
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 1 {
+			t.Fatalf("Expected 1 diagnostic for x := -1; needsPositive(x), got %d: %v", len(diags), diags)
+		}
+
+		if diags[0].Level != "error" {
+			t.Errorf("Expected error level, got %s", diags[0].Level)
+		}
+	})
+
+	t.Run("x := 0 followed by needsPositive(x) fails correctly", func(t *testing.T) {
+		src := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+	x := 0
+	needsPositive(x)
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 1 {
+			t.Fatalf("Expected 1 diagnostic for x := 0; needsPositive(x), got %d: %v", len(diags), diags)
+		}
+
+		if diags[0].Level != "error" {
+			t.Errorf("Expected error level, got %s", diags[0].Level)
+		}
+	})
+
+	t.Run("x := nil followed by needsNonNil(x) fails correctly", func(t *testing.T) {
+		src := `package test
+
+// requires: p != nil
+func needsNonNil(p *int) {}
+
+func caller() {
+	p := nil
+	needsNonNil(p)
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 1 {
+			t.Fatalf("Expected 1 diagnostic for p := nil; needsNonNil(p), got %d: %v", len(diags), diags)
+		}
+
+		if diags[0].Level != "error" {
+			t.Errorf("Expected error level, got %s", diags[0].Level)
+		}
+	})
+
+	t.Run("reassignment updates fact: x := 5; x = -1; needsPositive(x) fails", func(t *testing.T) {
+		src := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller() {
+	x := 5
+	x = -1
+	needsPositive(x)
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 1 {
+			t.Fatalf("Expected 1 diagnostic for x := 5; x = -1; needsPositive(x), got %d: %v", len(diags), diags)
+		}
+
+		if diags[0].Level != "error" {
+			t.Errorf("Expected error level, got %s", diags[0].Level)
+		}
+	})
+
+	t.Run("different variables tracked independently", func(t *testing.T) {
+		src := `package test
+
+// requires: x > 0
+// requires: y > 0
+func needsBothPositive(x int, y int) {}
+
+func caller() {
+	a := 5
+	b := -1
+	needsBothPositive(a, b)
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		// Should only fail for b (y parameter)
+		if len(diags) != 1 {
+			t.Fatalf("Expected 1 diagnostic, got %d: %v", len(diags), diags)
+		}
+
+		if diags[0].Level != "error" {
+			t.Errorf("Expected error level, got %s", diags[0].Level)
+		}
+	})
+
+	t.Run("literal assignment works with various numeric operators", func(t *testing.T) {
+		src := `package test
+
+// requires: x >= 0
+func needsNonNegative(x int) {}
+
+// requires: x < 10
+func needsUnderTen(x int) {}
+
+// requires: x <= 5
+func needsFiveOrLess(x int) {}
+
+// requires: x == 5
+func needsExactlyFive(x int) {}
+
+// requires: x != 0
+func needsNonZero(x int) {}
+
+func caller() {
+	x := 5
+	needsNonNegative(x)
+	needsUnderTen(x)
+	needsFiveOrLess(x)
+	needsExactlyFive(x)
+	needsNonZero(x)
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		if len(diags) != 0 {
+			t.Errorf("Expected 0 diagnostics for x := 5 with various operators, got %d: %v", len(diags), diags)
+		}
+	})
+
+	t.Run("literal assignment in separate function scopes", func(t *testing.T) {
+		src := `package test
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func caller1() {
+	x := 5
+	needsPositive(x)
+}
+
+func caller2() {
+	x := -1
+	needsPositive(x)
+}
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		// Should only fail in caller2
+		if len(diags) != 1 {
+			t.Fatalf("Expected 1 diagnostic (from caller2), got %d: %v", len(diags), diags)
+		}
+
+		if diags[0].Level != "error" {
+			t.Errorf("Expected error level, got %s", diags[0].Level)
+		}
+	})
+}
+
+// TestApplyLiteralAssignmentsToContext tests the context building with literal facts
+func TestApplyLiteralAssignmentsToContext(t *testing.T) {
+	t.Run("adds equality fact for integer", func(t *testing.T) {
+		ctx := NewContext()
+		assignments := []LiteralAssignment{
+			{Variable: "x", Value: "5", Line: 5, CallerFunc: "caller"},
+		}
+
+		ApplyLiteralAssignmentsToContext(ctx, assignments, "caller", 10)
+
+		facts := ctx.GetFactsForVariable("x")
+		if len(facts) != 1 {
+			t.Fatalf("Expected 1 fact for x, got %d", len(facts))
+		}
+
+		if facts[0].Operator != "==" {
+			t.Errorf("Expected operator '==', got '%s'", facts[0].Operator)
+		}
+		if facts[0].Value != int64(5) {
+			t.Errorf("Expected value 5, got %v", facts[0].Value)
+		}
+	})
+
+	t.Run("adds equality fact for nil", func(t *testing.T) {
+		ctx := NewContext()
+		assignments := []LiteralAssignment{
+			{Variable: "ptr", Value: "nil", Line: 5, CallerFunc: "caller"},
+		}
+
+		ApplyLiteralAssignmentsToContext(ctx, assignments, "caller", 10)
+
+		facts := ctx.GetFactsForVariable("ptr")
+		if len(facts) != 1 {
+			t.Fatalf("Expected 1 fact for ptr, got %d", len(facts))
+		}
+
+		if facts[0].Value != nil {
+			t.Errorf("Expected nil value, got %v", facts[0].Value)
+		}
+	})
+
+	t.Run("later assignment overrides earlier", func(t *testing.T) {
+		ctx := NewContext()
+		assignments := []LiteralAssignment{
+			{Variable: "x", Value: "5", Line: 5, CallerFunc: "caller"},
+			{Variable: "x", Value: "-1", Line: 7, CallerFunc: "caller"},
+		}
+
+		ApplyLiteralAssignmentsToContext(ctx, assignments, "caller", 10)
+
+		facts := ctx.GetFactsForVariable("x")
+		if len(facts) != 1 {
+			t.Fatalf("Expected 1 fact for x (latest), got %d", len(facts))
+		}
+
+		if facts[0].Value != int64(-1) {
+			t.Errorf("Expected value -1 (latest), got %v", facts[0].Value)
+		}
+	})
+
+	t.Run("ignores assignments after target line", func(t *testing.T) {
+		ctx := NewContext()
+		assignments := []LiteralAssignment{
+			{Variable: "x", Value: "5", Line: 5, CallerFunc: "caller"},
+			{Variable: "x", Value: "-1", Line: 15, CallerFunc: "caller"},
+		}
+
+		ApplyLiteralAssignmentsToContext(ctx, assignments, "caller", 10)
+
+		facts := ctx.GetFactsForVariable("x")
+		if len(facts) != 1 {
+			t.Fatalf("Expected 1 fact for x, got %d", len(facts))
+		}
+
+		// Should use the assignment at line 5, not line 15
+		if facts[0].Value != int64(5) {
+			t.Errorf("Expected value 5 (before target line), got %v", facts[0].Value)
+		}
+	})
+
+	t.Run("ignores assignments in other functions", func(t *testing.T) {
+		ctx := NewContext()
+		assignments := []LiteralAssignment{
+			{Variable: "x", Value: "5", Line: 5, CallerFunc: "otherFunc"},
+			{Variable: "y", Value: "10", Line: 6, CallerFunc: "caller"},
+		}
+
+		ApplyLiteralAssignmentsToContext(ctx, assignments, "caller", 20)
+
+		xFacts := ctx.GetFactsForVariable("x")
+		yFacts := ctx.GetFactsForVariable("y")
+
+		if len(xFacts) != 0 {
+			t.Errorf("Expected 0 facts for x (different function), got %d", len(xFacts))
+		}
+		if len(yFacts) != 1 {
+			t.Errorf("Expected 1 fact for y, got %d", len(yFacts))
+		}
+	})
+}
+
+// TestGetLatestLiteralValue tests the helper function for finding the latest assignment
+func TestGetLatestLiteralValue(t *testing.T) {
+	assignments := []LiteralAssignment{
+		{Variable: "x", Value: "5", Line: 5, CallerFunc: "caller"},
+		{Variable: "x", Value: "-1", Line: 7, CallerFunc: "caller"},
+		{Variable: "x", Value: "10", Line: 15, CallerFunc: "caller"},
+		{Variable: "y", Value: "20", Line: 6, CallerFunc: "caller"},
+	}
+
+	t.Run("finds latest before target line", func(t *testing.T) {
+		value, found := GetLatestLiteralValue(assignments, "caller", "x", 10)
+		if !found {
+			t.Fatal("Expected to find value for x")
+		}
+		if value != "-1" {
+			t.Errorf("Expected '-1' (latest before line 10), got '%s'", value)
+		}
+	})
+
+	t.Run("returns false when no assignment found", func(t *testing.T) {
+		_, found := GetLatestLiteralValue(assignments, "caller", "z", 10)
+		if found {
+			t.Error("Expected not to find value for z")
+		}
+	})
+
+	t.Run("ignores assignments in other functions", func(t *testing.T) {
+		_, found := GetLatestLiteralValue(assignments, "otherFunc", "x", 10)
+		if found {
+			t.Error("Expected not to find value for x in otherFunc")
+		}
+	})
+}

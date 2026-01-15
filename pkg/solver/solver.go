@@ -116,6 +116,18 @@ func checkFunctionCallsGlobal(set *types.ConstraintSet, src []byte, globalFuncCo
 		assignments = nil // Continue without assignment tracking
 	}
 
+	// Extract literal assignments for value tracking (x := 5, y := nil, etc.)
+	literalAssignments, err := ExtractLiteralAssignments(set.File, src)
+	if err != nil {
+		literalAssignments = nil // Continue without literal assignment tracking
+	}
+
+	// Detect error check patterns (if err != nil { return/continue/break/panic })
+	errorChecks, err := DetectErrorChecks(set.File, src)
+	if err != nil {
+		errorChecks = nil // Continue without error check tracking
+	}
+
 	// For each call site, determine which function it's in and check it
 	for _, call := range callSites {
 		// Get the constraints for the called function from global map
@@ -141,6 +153,13 @@ func checkFunctionCallsGlobal(set *types.ConstraintSet, src []byte, globalFuncCo
 			// Apply return constraints from function call assignments before this line
 			// Use global constraints map to get return constraints from any file
 			applyReturnConstraintsFromAssignments(ctx, assignments, callerFunc, call.Line, globalFuncConstraints)
+
+			// Apply literal assignment facts (x := 5 means x == 5)
+			ApplyLiteralAssignmentsToContext(ctx, literalAssignments, callerFunc, call.Line)
+
+			// Apply error check facts: after `if err != nil { return }`, we know err == nil
+			relevantErrorChecks := GetErrorChecksForFunction(errorChecks, callerFunc, call.Line)
+			ApplyErrorChecksToContext(ctx, relevantErrorChecks)
 		} else {
 			ctx = NewContext()
 		}
@@ -202,6 +221,18 @@ func checkFunctionCalls(set *types.ConstraintSet, src []byte, funcConstraintsMap
 		assignments = nil // Continue without assignment tracking
 	}
 
+	// Extract literal assignments for value tracking (x := 5, y := nil, etc.)
+	literalAssignments, err := ExtractLiteralAssignments(set.File, src)
+	if err != nil {
+		literalAssignments = nil // Continue without literal assignment tracking
+	}
+
+	// Detect error check patterns (if err != nil { return/continue/break/panic })
+	errorChecks, err := DetectErrorChecks(set.File, src)
+	if err != nil {
+		errorChecks = nil // Continue without error check tracking
+	}
+
 	// For each call site, determine which function it's in and check it
 	for _, call := range callSites {
 		// Get the constraints for the called function
@@ -222,6 +253,13 @@ func checkFunctionCalls(set *types.ConstraintSet, src []byte, funcConstraintsMap
 
 			// Apply return constraints from function call assignments before this line
 			applyReturnConstraintsFromAssignments(ctx, assignments, callerFunc, call.Line, funcConstraintsMap)
+
+			// Apply literal assignment facts (x := 5 means x == 5)
+			ApplyLiteralAssignmentsToContext(ctx, literalAssignments, callerFunc, call.Line)
+
+			// Apply error check facts: after `if err != nil { return }`, we know err == nil
+			relevantErrorChecks := GetErrorChecksForFunction(errorChecks, callerFunc, call.Line)
+			ApplyErrorChecksToContext(ctx, relevantErrorChecks)
 		} else {
 			ctx = NewContext()
 		}

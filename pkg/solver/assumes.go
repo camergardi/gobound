@@ -324,3 +324,386 @@ func GetAssignmentsForFunction(assignments []Assignment, funcName string, before
 	}
 	return result
 }
+
+// LiteralAssignment represents a variable assignment from a literal value.
+// Used to track which variables have known literal values.
+type LiteralAssignment struct {
+	Variable   string // Variable name being assigned: "x"
+	Value      string // Literal value: "5", "nil", `"hello"`
+	Line       int    // Line number of the assignment
+	CallerFunc string // Name of the function containing this assignment
+}
+
+// ExtractLiteralAssignments parses Go source and extracts all assignments from literal values.
+// This finds patterns like `x := 5`, `x = -1`, `ptr := nil`, `s := "hello"`.
+// Only simple literal assignments are tracked (not function calls, expressions, etc.).
+//
+// requires: src != nil
+// returns: result != nil (when err == nil)
+func ExtractLiteralAssignments(filename string, src []byte) ([]LiteralAssignment, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+
+	var assignments []LiteralAssignment
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok {
+			return true
+		}
+
+		if fn.Body == nil {
+			return true
+		}
+
+		callerFunc := fn.Name.Name
+
+		// Inspect the function body for assignment statements
+		ast.Inspect(fn.Body, func(inner ast.Node) bool {
+			assign, ok := inner.(*ast.AssignStmt)
+			if !ok {
+				return true
+			}
+
+			// Handle single assignments: x := 5 or x = 5
+			if len(assign.Lhs) == len(assign.Rhs) {
+				for i, lhs := range assign.Lhs {
+					ident, ok := lhs.(*ast.Ident)
+					if !ok {
+						continue
+					}
+					if ident.Name == "_" {
+						continue
+					}
+
+					rhs := assign.Rhs[i]
+					literalValue := extractLiteralValue(rhs, src)
+					if literalValue != "" {
+						pos := fset.Position(assign.Pos())
+						assignments = append(assignments, LiteralAssignment{
+							Variable:   ident.Name,
+							Value:      literalValue,
+							Line:       pos.Line,
+							CallerFunc: callerFunc,
+						})
+					}
+				}
+			}
+
+			return true
+		})
+
+		return true
+	})
+
+	return assignments, nil
+}
+
+// extractLiteralValue extracts the literal value from an expression if it is a literal.
+// Returns the string representation of the literal, or empty string if not a literal.
+func extractLiteralValue(expr ast.Expr, src []byte) string {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		// Numbers, strings, etc.
+		return e.Value
+	case *ast.Ident:
+		// nil, true, false
+		if e.Name == "nil" || e.Name == "true" || e.Name == "false" {
+			return e.Name
+		}
+	case *ast.UnaryExpr:
+		// Handle negative numbers like -5
+		if e.Op.String() == "-" {
+			if lit, ok := e.X.(*ast.BasicLit); ok {
+				return "-" + lit.Value
+			}
+		}
+		// Handle address-of like &foo
+		if e.Op.String() == "&" {
+			return exprToStringSimple(expr, src)
+		}
+	}
+	return ""
+}
+
+// exprToStringSimple converts a simple expression to its string representation.
+// Used for extracting literal values from source.
+func exprToStringSimple(expr ast.Expr, src []byte) string {
+	start := int(expr.Pos()) - 1
+	end := int(expr.End()) - 1
+	if start >= 0 && end <= len(src) && start < end {
+		return string(src[start:end])
+	}
+	return ""
+}
+
+// GetLiteralAssignmentsForFunction returns all literal assignments within a specific function
+// that happen before a given line.
+//
+// returns: result != nil
+func GetLiteralAssignmentsForFunction(assignments []LiteralAssignment, funcName string, beforeLine int) []LiteralAssignment {
+	result := make([]LiteralAssignment, 0)
+	for _, a := range assignments {
+		if a.CallerFunc == funcName && a.Line < beforeLine {
+			result = append(result, a)
+		}
+	}
+	return result
+}
+
+// GetLatestLiteralValue returns the most recent literal value assigned to a variable
+// before a given line in a function. This handles reassignment: later assignments
+// override earlier ones.
+// Returns the literal value and true if found, empty string and false otherwise.
+func GetLatestLiteralValue(assignments []LiteralAssignment, funcName string, variable string, beforeLine int) (string, bool) {
+	var latestValue string
+	var latestLine int
+	found := false
+
+	for _, a := range assignments {
+		if a.CallerFunc == funcName && a.Variable == variable && a.Line < beforeLine {
+			if a.Line > latestLine {
+				latestValue = a.Value
+				latestLine = a.Line
+				found = true
+			}
+		}
+	}
+
+	return latestValue, found
+}
+
+// ApplyLiteralAssignmentsToContext applies literal assignment facts to the context.
+// For each variable with a known literal value, adds an equality fact: var == value.
+// When the same variable has multiple assignments, only the most recent one before
+// the target line is used.
+//
+// requires: ctx != nil
+func ApplyLiteralAssignmentsToContext(ctx *Context, assignments []LiteralAssignment, funcName string, beforeLine int) {
+	// Track the latest assignment for each variable
+	latestAssignments := make(map[string]LiteralAssignment)
+
+	for _, a := range assignments {
+		if a.CallerFunc != funcName || a.Line >= beforeLine {
+			continue
+		}
+
+		existing, exists := latestAssignments[a.Variable]
+		if !exists || a.Line > existing.Line {
+			latestAssignments[a.Variable] = a
+		}
+	}
+
+	// Add facts for each variable with a known literal value
+	for _, a := range latestAssignments {
+		var value interface{}
+
+		// Parse the literal value
+		if a.Value == "nil" {
+			value = nil
+		} else if numVal, ok := ParseNumericValue(a.Value); ok {
+			value = numVal
+		} else {
+			// String or other literal
+			value = a.Value
+		}
+
+		// Add an equality fact: variable == value
+		ctx.AddFact(Fact{
+			Variable: a.Variable,
+			Operator: "==",
+			Value:    value,
+		})
+	}
+}
+
+// ErrorCheck represents an error check pattern in Go code.
+// This tracks the pattern: `if err != nil { return/continue/break/panic }`
+// After such a block, the code following knows the checked variable is nil.
+type ErrorCheck struct {
+	VarName       string // The variable being checked (usually "err")
+	CheckLine     int    // Line of the `if err != nil {` statement
+	AfterLine     int    // Line after which varName == nil is known (after the closing brace)
+	CallerFunc    string // Name of the function containing this check
+	ExitStatement string // "return", "continue", "break", or "panic"
+}
+
+// DetectErrorChecks parses Go source and detects error check patterns.
+// These are patterns like:
+//
+//	if err != nil { return }
+//	if err != nil { continue }
+//	if err != nil { break }
+//	if err != nil { panic(err) }
+//
+// After such a block, we know the checked variable is nil on the happy path.
+//
+// requires: src != nil
+// returns: result != nil (when err == nil)
+func DetectErrorChecks(filename string, src []byte) ([]ErrorCheck, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+
+	var checks []ErrorCheck
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok {
+			return true
+		}
+
+		if fn.Body == nil {
+			return true
+		}
+
+		callerFunc := fn.Name.Name
+
+		// Inspect the function body for if statements
+		ast.Inspect(fn.Body, func(inner ast.Node) bool {
+			ifStmt, ok := inner.(*ast.IfStmt)
+			if !ok {
+				return true
+			}
+
+			// Check if condition is `varName != nil`
+			varName, isNilCheck := isNilCheckCondition(ifStmt.Cond)
+			if !isNilCheck {
+				return true
+			}
+
+			// Check if body is a single statement that exits: return, continue, break, panic
+			exitStmt := getExitStatement(ifStmt.Body)
+			if exitStmt == "" {
+				return true
+			}
+
+			// This is a valid error check pattern!
+			// The line after the if block is where we know varName == nil
+			checkLine := fset.Position(ifStmt.Pos()).Line
+			afterLine := fset.Position(ifStmt.End()).Line
+
+			checks = append(checks, ErrorCheck{
+				VarName:       varName,
+				CheckLine:     checkLine,
+				AfterLine:     afterLine,
+				CallerFunc:    callerFunc,
+				ExitStatement: exitStmt,
+			})
+
+			return true
+		})
+
+		return true
+	})
+
+	return checks, nil
+}
+
+// isNilCheckCondition checks if an expression is `varName != nil`.
+// Returns the variable name and true if it matches the pattern.
+func isNilCheckCondition(cond ast.Expr) (string, bool) {
+	binExpr, ok := cond.(*ast.BinaryExpr)
+	if !ok {
+		return "", false
+	}
+
+	// Must be != operator
+	if binExpr.Op != token.NEQ {
+		return "", false
+	}
+
+	// One side must be an identifier, the other must be nil
+	var varName string
+
+	// Check if X is identifier and Y is nil
+	if ident, ok := binExpr.X.(*ast.Ident); ok {
+		if nilIdent, ok := binExpr.Y.(*ast.Ident); ok && nilIdent.Name == "nil" {
+			varName = ident.Name
+		}
+	}
+
+	// Check if Y is identifier and X is nil
+	if varName == "" {
+		if ident, ok := binExpr.Y.(*ast.Ident); ok {
+			if nilIdent, ok := binExpr.X.(*ast.Ident); ok && nilIdent.Name == "nil" {
+				varName = ident.Name
+			}
+		}
+	}
+
+	if varName == "" {
+		return "", false
+	}
+
+	return varName, true
+}
+
+// getExitStatement checks if a block body contains only a single exit statement.
+// Returns the type of exit: "return", "continue", "break", "panic", or "" if not an exit.
+func getExitStatement(body *ast.BlockStmt) string {
+	if body == nil || len(body.List) == 0 {
+		return ""
+	}
+
+	// We accept a single statement or a block ending with an exit statement
+	// For simplicity, check the last statement
+	lastStmt := body.List[len(body.List)-1]
+
+	switch stmt := lastStmt.(type) {
+	case *ast.ReturnStmt:
+		return "return"
+	case *ast.BranchStmt:
+		switch stmt.Tok {
+		case token.CONTINUE:
+			return "continue"
+		case token.BREAK:
+			return "break"
+		}
+	case *ast.ExprStmt:
+		// Check for panic(...)
+		if call, ok := stmt.X.(*ast.CallExpr); ok {
+			if ident, ok := call.Fun.(*ast.Ident); ok && ident.Name == "panic" {
+				return "panic"
+			}
+		}
+	}
+
+	return ""
+}
+
+// GetErrorChecksForFunction returns all error checks within a specific function
+// that have completed (afterLine is before the target line).
+//
+// returns: result != nil
+func GetErrorChecksForFunction(checks []ErrorCheck, funcName string, beforeLine int) []ErrorCheck {
+	result := make([]ErrorCheck, 0)
+	for _, c := range checks {
+		// The error check must be in this function and its afterLine must be before our target
+		if c.CallerFunc == funcName && c.AfterLine < beforeLine {
+			result = append(result, c)
+		}
+	}
+	return result
+}
+
+// ApplyErrorChecksToContext adds facts from error checks to the context.
+// For each error check that has completed before the target line,
+// we know the checked variable is nil.
+//
+// requires: ctx != nil
+func ApplyErrorChecksToContext(ctx *Context, checks []ErrorCheck) {
+	for _, check := range checks {
+		// After `if err != nil { return }`, we know err == nil
+		ctx.AddFact(Fact{
+			Variable: check.VarName,
+			Operator: "==",
+			Value:    nil, // nil value
+		})
+	}
+}

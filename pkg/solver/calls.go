@@ -52,22 +52,38 @@ func CheckCallSite(call CallSite, funcConstraints FuncConstraints, ctx *Context)
 	for _, constraint := range requires {
 		argValue, ok := paramToArg[constraint.Variable]
 		if !ok {
-			// Also check for len(param) constraints
+			// Check for len(param) constraints
 			if strings.HasPrefix(constraint.Variable, "len(") && strings.HasSuffix(constraint.Variable, ")") {
 				innerVar := constraint.Variable[4 : len(constraint.Variable)-1]
-				if _, exists := paramToArg[innerVar]; !exists {
+				innerArgValue, exists := paramToArg[innerVar]
+				if !exists {
 					continue // Parameter not in function signature
 				}
-				// We can't easily evaluate len() on arguments in v1
-				// Mark as unknown
-				diagnostics = append(diagnostics, types.Diagnostic{
-					Level:      "warning",
-					Message:    fmt.Sprintf("cannot prove constraint: %s", constraint.Raw),
-					File:       call.File,
-					Line:       call.Line,
-					Column:     call.Column,
-					Constraint: constraint,
-				})
+
+				// Try to evaluate len() constraint against the literal argument
+				result := CheckLenConstraint(constraint.Variable, innerArgValue, constraint.Operator, constraint.Value)
+
+				switch result {
+				case Violated:
+					diagnostics = append(diagnostics, types.Diagnostic{
+						Level:      "error",
+						Message:    fmt.Sprintf("constraint violated: %s (argument %s)", constraint.Raw, innerArgValue),
+						File:       call.File,
+						Line:       call.Line,
+						Column:     call.Column,
+						Constraint: constraint,
+					})
+				case Unknown:
+					diagnostics = append(diagnostics, types.Diagnostic{
+						Level:      "warning",
+						Message:    fmt.Sprintf("cannot prove constraint: %s", constraint.Raw),
+						File:       call.File,
+						Line:       call.Line,
+						Column:     call.Column,
+						Constraint: constraint,
+					})
+				// Satisfied - no diagnostic needed
+				}
 				continue
 			}
 			continue // Parameter not in function signature
@@ -223,6 +239,27 @@ func impliesSatisfaction(fact Fact, constraintOp string, constraintVal int64) bo
 	// Check if the fact is exactly the same as the constraint
 	if fact.Operator == constraintOp && factVal == constraintVal {
 		return true
+	}
+
+	// Key insight: If we know x == K (from literal assignment x := K),
+	// we can evaluate any constraint by substituting K for x.
+	// For example: x := 5 means x == 5, so x > 0 becomes 5 > 0 which is true.
+	if fact.Operator == "==" {
+		// Evaluate the constraint with the known value
+		switch constraintOp {
+		case ">":
+			return factVal > constraintVal
+		case ">=":
+			return factVal >= constraintVal
+		case "<":
+			return factVal < constraintVal
+		case "<=":
+			return factVal <= constraintVal
+		case "==":
+			return factVal == constraintVal
+		case "!=":
+			return factVal != constraintVal
+		}
 	}
 
 	// Check implications
