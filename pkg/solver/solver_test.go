@@ -3567,3 +3567,486 @@ func TestGetLatestLiteralValue(t *testing.T) {
 		}
 	})
 }
+
+// TestDetectErrorChecks tests the error check pattern detection.
+func TestDetectErrorChecks(t *testing.T) {
+	t.Run("detects if err != nil { return }", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	err := someFunc()
+	if err != nil {
+		return
+	}
+	useValue()
+}
+`
+		checks, err := DetectErrorChecks("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("DetectErrorChecks failed: %v", err)
+		}
+
+		if len(checks) != 1 {
+			t.Errorf("expected 1 error check, got %d", len(checks))
+		}
+		if len(checks) > 0 {
+			if checks[0].VarName != "err" {
+				t.Errorf("expected VarName 'err', got %q", checks[0].VarName)
+			}
+			if checks[0].ExitStatement != "return" {
+				t.Errorf("expected ExitStatement 'return', got %q", checks[0].ExitStatement)
+			}
+			if checks[0].CallerFunc != "caller" {
+				t.Errorf("expected CallerFunc 'caller', got %q", checks[0].CallerFunc)
+			}
+		}
+	})
+
+	t.Run("detects if err != nil { continue }", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	for i := 0; i < 10; i++ {
+		err := someFunc()
+		if err != nil {
+			continue
+		}
+		useValue()
+	}
+}
+`
+		checks, err := DetectErrorChecks("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("DetectErrorChecks failed: %v", err)
+		}
+
+		if len(checks) != 1 {
+			t.Errorf("expected 1 error check, got %d", len(checks))
+		}
+		if len(checks) > 0 && checks[0].ExitStatement != "continue" {
+			t.Errorf("expected ExitStatement 'continue', got %q", checks[0].ExitStatement)
+		}
+	})
+
+	t.Run("detects if err != nil { break }", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	for i := 0; i < 10; i++ {
+		err := someFunc()
+		if err != nil {
+			break
+		}
+		useValue()
+	}
+}
+`
+		checks, err := DetectErrorChecks("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("DetectErrorChecks failed: %v", err)
+		}
+
+		if len(checks) != 1 {
+			t.Errorf("expected 1 error check, got %d", len(checks))
+		}
+		if len(checks) > 0 && checks[0].ExitStatement != "break" {
+			t.Errorf("expected ExitStatement 'break', got %q", checks[0].ExitStatement)
+		}
+	})
+
+	t.Run("detects if err != nil { panic }", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	err := someFunc()
+	if err != nil {
+		panic(err)
+	}
+	useValue()
+}
+`
+		checks, err := DetectErrorChecks("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("DetectErrorChecks failed: %v", err)
+		}
+
+		if len(checks) != 1 {
+			t.Errorf("expected 1 error check, got %d", len(checks))
+		}
+		if len(checks) > 0 && checks[0].ExitStatement != "panic" {
+			t.Errorf("expected ExitStatement 'panic', got %q", checks[0].ExitStatement)
+		}
+	})
+
+	t.Run("handles nil != err (reversed order)", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	err := someFunc()
+	if nil != err {
+		return
+	}
+	useValue()
+}
+`
+		checks, err := DetectErrorChecks("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("DetectErrorChecks failed: %v", err)
+		}
+
+		if len(checks) != 1 {
+			t.Errorf("expected 1 error check, got %d", len(checks))
+		}
+		if len(checks) > 0 && checks[0].VarName != "err" {
+			t.Errorf("expected VarName 'err', got %q", checks[0].VarName)
+		}
+	})
+
+	t.Run("ignores if statements without exit", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	err := someFunc()
+	if err != nil {
+		log(err)
+	}
+	useValue()
+}
+`
+		checks, err := DetectErrorChecks("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("DetectErrorChecks failed: %v", err)
+		}
+
+		if len(checks) != 0 {
+			t.Errorf("expected 0 error checks for non-exit if block, got %d", len(checks))
+		}
+	})
+
+	t.Run("handles multiple error checks", func(t *testing.T) {
+		src := `package test
+
+func caller() {
+	err1 := func1()
+	if err1 != nil {
+		return
+	}
+
+	err2 := func2()
+	if err2 != nil {
+		return
+	}
+	useValue()
+}
+`
+		checks, err := DetectErrorChecks("test.go", []byte(src))
+		if err != nil {
+			t.Fatalf("DetectErrorChecks failed: %v", err)
+		}
+
+		if len(checks) != 2 {
+			t.Errorf("expected 2 error checks, got %d", len(checks))
+		}
+	})
+}
+
+// TestErrorPathAwareness_EndToEnd tests the full flow:
+// error check with return/continue/break/panic -> caller knows err == nil
+func TestErrorPathAwareness_EndToEnd(t *testing.T) {
+	t.Run("after if err != nil { return }, err == nil is known", func(t *testing.T) {
+		src := `package test
+
+// requires: e == nil
+func needsNoError(e error) {}
+
+func caller() error {
+	err := someFunc()
+	if err != nil {
+		return err
+	}
+	needsNoError(err)
+	return nil
+}
+
+func someFunc() error { return nil }
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		// Count diagnostics for the needsNoError call
+		relevantDiags := 0
+		for _, d := range diags {
+			if d.Line == 12 { // needsNoError(err) call line
+				relevantDiags++
+				t.Logf("diagnostic at line %d: %s: %s", d.Line, d.Level, d.Message)
+			}
+		}
+
+		if relevantDiags != 0 {
+			t.Errorf("expected 0 diagnostics for needsNoError(err), got %d", relevantDiags)
+		}
+	})
+
+	t.Run("after if err != nil { continue }, err == nil is known in loop", func(t *testing.T) {
+		src := `package test
+
+// requires: e == nil
+func needsNoError(e error) {}
+
+func caller() {
+	for i := 0; i < 10; i++ {
+		err := someFunc()
+		if err != nil {
+			continue
+		}
+		needsNoError(err)
+	}
+}
+
+func someFunc() error { return nil }
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		// Count diagnostics for the needsNoError call
+		relevantDiags := 0
+		for _, d := range diags {
+			if d.Line == 13 { // needsNoError(err) call line
+				relevantDiags++
+				t.Logf("diagnostic at line %d: %s: %s", d.Line, d.Level, d.Message)
+			}
+		}
+
+		if relevantDiags != 0 {
+			t.Errorf("expected 0 diagnostics for needsNoError(err), got %d", relevantDiags)
+		}
+	})
+
+	t.Run("after if err != nil { break }, err == nil is known", func(t *testing.T) {
+		src := `package test
+
+// requires: e == nil
+func needsNoError(e error) {}
+
+func caller() {
+	for i := 0; i < 10; i++ {
+		err := someFunc()
+		if err != nil {
+			break
+		}
+		needsNoError(err)
+	}
+}
+
+func someFunc() error { return nil }
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		// Count diagnostics for the needsNoError call
+		relevantDiags := 0
+		for _, d := range diags {
+			if d.Line == 13 { // needsNoError(err) call line
+				relevantDiags++
+				t.Logf("diagnostic at line %d: %s: %s", d.Line, d.Level, d.Message)
+			}
+		}
+
+		if relevantDiags != 0 {
+			t.Errorf("expected 0 diagnostics for needsNoError(err), got %d", relevantDiags)
+		}
+	})
+
+	t.Run("after if err != nil { panic(err) }, err == nil is known", func(t *testing.T) {
+		src := `package test
+
+// requires: e == nil
+func needsNoError(e error) {}
+
+func caller() {
+	err := someFunc()
+	if err != nil {
+		panic(err)
+	}
+	needsNoError(err)
+}
+
+func someFunc() error { return nil }
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		// Count diagnostics for the needsNoError call
+		relevantDiags := 0
+		for _, d := range diags {
+			if d.Line == 12 { // needsNoError(err) call line
+				relevantDiags++
+				t.Logf("diagnostic at line %d: %s: %s", d.Line, d.Level, d.Message)
+			}
+		}
+
+		if relevantDiags != 0 {
+			t.Errorf("expected 0 diagnostics for needsNoError(err), got %d", relevantDiags)
+		}
+	})
+
+	t.Run("before error check, no assumption is made", func(t *testing.T) {
+		src := `package test
+
+// requires: e == nil
+func needsNoError(e error) {}
+
+func caller() error {
+	err := someFunc()
+	needsNoError(err)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func someFunc() error { return nil }
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		// Count warnings for the needsNoError call
+		warnings := 0
+		for _, d := range diags {
+			if d.Line == 9 && d.Level == "warning" { // needsNoError(err) call line
+				warnings++
+			}
+		}
+
+		if warnings != 1 {
+			t.Errorf("expected 1 warning for needsNoError(err) before check, got %d", warnings)
+			for _, d := range diags {
+				t.Logf("diagnostic at line %d: %s: %s", d.Line, d.Level, d.Message)
+			}
+		}
+	})
+
+	t.Run("works with different variable names", func(t *testing.T) {
+		src := `package test
+
+// requires: e == nil
+func needsNoError(e error) {}
+
+func caller() error {
+	loadErr := someFunc()
+	if loadErr != nil {
+		return loadErr
+	}
+	needsNoError(loadErr)
+	return nil
+}
+
+func someFunc() error { return nil }
+`
+		cs, _ := parseSource("test.go", src)
+		diags := CheckFile(cs, []byte(src))
+
+		// Count diagnostics for the needsNoError call
+		relevantDiags := 0
+		for _, d := range diags {
+			if d.Line == 12 { // needsNoError(loadErr) call line
+				relevantDiags++
+				t.Logf("diagnostic at line %d: %s: %s", d.Line, d.Level, d.Message)
+			}
+		}
+
+		if relevantDiags != 0 {
+			t.Errorf("expected 0 diagnostics for needsNoError(loadErr), got %d", relevantDiags)
+		}
+	})
+}
+
+// TestGetErrorChecksForFunction tests filtering error checks by function and line.
+func TestGetErrorChecksForFunction(t *testing.T) {
+	checks := []ErrorCheck{
+		{VarName: "err1", CheckLine: 5, AfterLine: 7, CallerFunc: "funcA", ExitStatement: "return"},
+		{VarName: "err2", CheckLine: 10, AfterLine: 12, CallerFunc: "funcA", ExitStatement: "return"},
+		{VarName: "err3", CheckLine: 5, AfterLine: 7, CallerFunc: "funcB", ExitStatement: "return"},
+	}
+
+	t.Run("returns checks before line in same function", func(t *testing.T) {
+		result := GetErrorChecksForFunction(checks, "funcA", 15)
+		if len(result) != 2 {
+			t.Errorf("expected 2 checks for funcA before line 15, got %d", len(result))
+		}
+	})
+
+	t.Run("excludes checks after line", func(t *testing.T) {
+		result := GetErrorChecksForFunction(checks, "funcA", 8)
+		if len(result) != 1 {
+			t.Errorf("expected 1 check for funcA before line 8, got %d", len(result))
+		}
+		if len(result) > 0 && result[0].VarName != "err1" {
+			t.Errorf("expected err1, got %s", result[0].VarName)
+		}
+	})
+
+	t.Run("excludes checks from other functions", func(t *testing.T) {
+		result := GetErrorChecksForFunction(checks, "funcB", 15)
+		if len(result) != 1 {
+			t.Errorf("expected 1 check for funcB, got %d", len(result))
+		}
+		if len(result) > 0 && result[0].VarName != "err3" {
+			t.Errorf("expected err3, got %s", result[0].VarName)
+		}
+	})
+
+	t.Run("returns empty slice when no matches", func(t *testing.T) {
+		result := GetErrorChecksForFunction(checks, "funcC", 15)
+		if len(result) != 0 {
+			t.Errorf("expected 0 checks for funcC, got %d", len(result))
+		}
+		if result == nil {
+			t.Error("expected non-nil slice, got nil")
+		}
+	})
+}
+
+// TestApplyErrorChecksToContext tests that error checks are applied to context correctly.
+func TestApplyErrorChecksToContext(t *testing.T) {
+	t.Run("adds err == nil fact for each check", func(t *testing.T) {
+		ctx := NewContext()
+		checks := []ErrorCheck{
+			{VarName: "err", CheckLine: 5, AfterLine: 7, CallerFunc: "caller", ExitStatement: "return"},
+		}
+
+		ApplyErrorChecksToContext(ctx, checks)
+
+		if !ctx.HasFact("err", "==", nil) {
+			t.Error("expected fact 'err == nil' to be in context")
+		}
+	})
+
+	t.Run("adds multiple facts for multiple checks", func(t *testing.T) {
+		ctx := NewContext()
+		checks := []ErrorCheck{
+			{VarName: "err1", CheckLine: 5, AfterLine: 7, CallerFunc: "caller", ExitStatement: "return"},
+			{VarName: "err2", CheckLine: 10, AfterLine: 12, CallerFunc: "caller", ExitStatement: "return"},
+		}
+
+		ApplyErrorChecksToContext(ctx, checks)
+
+		if !ctx.HasFact("err1", "==", nil) {
+			t.Error("expected fact 'err1 == nil' to be in context")
+		}
+		if !ctx.HasFact("err2", "==", nil) {
+			t.Error("expected fact 'err2 == nil' to be in context")
+		}
+	})
+
+	t.Run("handles empty checks slice", func(t *testing.T) {
+		ctx := NewContext()
+		checks := []ErrorCheck{}
+
+		ApplyErrorChecksToContext(ctx, checks)
+
+		if len(ctx.Facts) != 0 {
+			t.Errorf("expected 0 facts for empty checks, got %d", len(ctx.Facts))
+		}
+	})
+}
