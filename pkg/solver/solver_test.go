@@ -2051,3 +2051,210 @@ func TestCheckCallSite_NonNilExpressionViolatesEqNil(t *testing.T) {
 		})
 	}
 }
+
+// =============================================================================
+// STRING LITERAL NON-EMPTY RECOGNITION TESTS (Task 1.5 from ROADMAP.md)
+// =============================================================================
+
+// TestStringLiteralNonEmptyRecognition tests that string literals are correctly
+// recognized as non-empty when checking against s != "" constraints.
+// This is Task 1.5 from ROADMAP.md.
+func TestStringLiteralNonEmptyRecognition(t *testing.T) {
+	// Acceptance Criteria tests for Task 1.5
+	tests := []struct {
+		name       string
+		literal    string
+		constraint types.Constraint
+		expected   CheckResult
+		desc       string
+	}{
+		// AC: needsNonEmpty("hello") passes
+		{
+			name:       "AC: non-empty string hello satisfies != empty",
+			literal:    `"hello"`,
+			constraint: types.Constraint{Variable: "s", Operator: "!=", Value: `""`},
+			expected:   Satisfied,
+			desc:       "needsNonEmpty(\"hello\") should pass",
+		},
+		// AC: needsNonEmpty("") fails (correctly - violates s != "")
+		{
+			name:       "AC: empty string violates != empty",
+			literal:    `""`,
+			constraint: types.Constraint{Variable: "s", Operator: "!=", Value: `""`},
+			expected:   Violated,
+			desc:       "needsNonEmpty(\"\") should fail",
+		},
+		// AC: needsNonEmpty("x") passes (single char)
+		{
+			name:       "AC: single char string satisfies != empty",
+			literal:    `"x"`,
+			constraint: types.Constraint{Variable: "s", Operator: "!=", Value: `""`},
+			expected:   Satisfied,
+			desc:       "needsNonEmpty(\"x\") should pass",
+		},
+		// Additional edge cases
+		{
+			name:       "space-only string satisfies != empty",
+			literal:    `" "`,
+			constraint: types.Constraint{Variable: "s", Operator: "!=", Value: `""`},
+			expected:   Satisfied,
+			desc:       "A string with only a space is still non-empty",
+		},
+		{
+			name:       "multi-word string satisfies != empty",
+			literal:    `"hello world"`,
+			constraint: types.Constraint{Variable: "s", Operator: "!=", Value: `""`},
+			expected:   Satisfied,
+			desc:       "needsNonEmpty(\"hello world\") should pass",
+		},
+		{
+			name:       "string with special chars satisfies != empty",
+			literal:    `"!@#$%"`,
+			constraint: types.Constraint{Variable: "s", Operator: "!=", Value: `""`},
+			expected:   Satisfied,
+			desc:       "String with special characters is non-empty",
+		},
+		{
+			name:       "string with escaped quote satisfies != empty",
+			literal:    `"\""`,
+			constraint: types.Constraint{Variable: "s", Operator: "!=", Value: `""`},
+			expected:   Satisfied,
+			desc:       "String containing only escaped quote is non-empty",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := CheckLiteral(tt.literal, tt.constraint)
+			if result != tt.expected {
+				t.Errorf("%s: CheckLiteral(%q, %+v) = %v, want %v",
+					tt.desc, tt.literal, tt.constraint, result, tt.expected)
+			}
+		})
+	}
+}
+
+// TestStringLiteralNonEmptyCallSite tests string literal non-empty recognition
+// at the call site level, simulating the actual needsNonEmpty("hello") scenario.
+func TestStringLiteralNonEmptyCallSite(t *testing.T) {
+	tests := []struct {
+		name      string
+		arg       string
+		wantDiags int
+		wantLevel string
+		desc      string
+	}{
+		// AC: needsNonEmpty("hello") passes - no diagnostics
+		{
+			name:      "needsNonEmpty hello passes",
+			arg:       `"hello"`,
+			wantDiags: 0,
+			wantLevel: "",
+			desc:      "needsNonEmpty(\"hello\") should produce no diagnostics",
+		},
+		// AC: needsNonEmpty("") fails - produces error
+		{
+			name:      "needsNonEmpty empty fails",
+			arg:       `""`,
+			wantDiags: 1,
+			wantLevel: "error",
+			desc:      "needsNonEmpty(\"\") should produce an error",
+		},
+		// AC: needsNonEmpty("x") passes - single char
+		{
+			name:      "needsNonEmpty single char passes",
+			arg:       `"x"`,
+			wantDiags: 0,
+			wantLevel: "",
+			desc:      "needsNonEmpty(\"x\") should produce no diagnostics",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			call := CallSite{
+				FuncName: "needsNonEmpty",
+				Args:     []string{tt.arg},
+				File:     "test.go",
+				Line:     10,
+				Column:   1,
+			}
+			funcConstraints := FuncConstraints{
+				Name:       "needsNonEmpty",
+				ParamNames: []string{"s"},
+				Requires: []types.Constraint{
+					{Variable: "s", Operator: "!=", Value: `""`, Raw: `s != ""`, Kind: "requires"},
+				},
+			}
+
+			ctx := NewContext()
+			diags := CheckCallSite(call, funcConstraints, ctx)
+
+			if len(diags) != tt.wantDiags {
+				t.Errorf("%s: got %d diagnostics, want %d. Diags: %+v",
+					tt.desc, len(diags), tt.wantDiags, diags)
+			}
+
+			if tt.wantDiags > 0 && len(diags) > 0 && diags[0].Level != tt.wantLevel {
+				t.Errorf("%s: got level %s, want %s",
+					tt.desc, diags[0].Level, tt.wantLevel)
+			}
+		})
+	}
+}
+
+// TestStringEqualityNotBroken ensures that existing string equality behavior
+// is not affected by the non-empty recognition (Anti-pattern: Don't change how
+// string equality works).
+func TestStringEqualityNotBroken(t *testing.T) {
+	tests := []struct {
+		name       string
+		literal    string
+		constraint types.Constraint
+		expected   CheckResult
+	}{
+		// String equality still works
+		{
+			name:       "hello == hello",
+			literal:    `"hello"`,
+			constraint: types.Constraint{Variable: "s", Operator: "==", Value: `"hello"`},
+			expected:   Satisfied,
+		},
+		{
+			name:       "hello == world",
+			literal:    `"hello"`,
+			constraint: types.Constraint{Variable: "s", Operator: "==", Value: `"world"`},
+			expected:   Violated,
+		},
+		// String inequality with non-empty strings still works
+		{
+			name:       "hello != world",
+			literal:    `"hello"`,
+			constraint: types.Constraint{Variable: "s", Operator: "!=", Value: `"world"`},
+			expected:   Satisfied,
+		},
+		{
+			name:       "hello != hello",
+			literal:    `"hello"`,
+			constraint: types.Constraint{Variable: "s", Operator: "!=", Value: `"hello"`},
+			expected:   Violated,
+		},
+		// Empty string equality still works
+		{
+			name:       "empty == empty",
+			literal:    `""`,
+			constraint: types.Constraint{Variable: "s", Operator: "==", Value: `""`},
+			expected:   Satisfied,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := CheckLiteral(tt.literal, tt.constraint)
+			if result != tt.expected {
+				t.Errorf("CheckLiteral(%q, %+v) = %v, want %v",
+					tt.literal, tt.constraint, result, tt.expected)
+			}
+		})
+	}
+}
