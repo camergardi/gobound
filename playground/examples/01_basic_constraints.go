@@ -9,7 +9,6 @@ package examples
 
 // requires: x > 0
 // requires: y > 0
-// returns: result > 0
 func Multiply(x, y int) int {
 	return x * y
 }

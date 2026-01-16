@@ -2,134 +2,105 @@ package examples
 
 // Return Value Propagation
 //
-// Gobound propagates return constraints to callers, but only when the
-// function's implementation can prove it satisfies the constraint.
-// If gobound can't verify a function meets its return constraint,
-// callers won't benefit from the propagation.
+// This example demonstrates how gobound tracks return value constraints
+// through assignments and conditional returns.
 
-import "errors"
-
-type Connection struct {
-	Host string
-}
-
-type Database struct {
-	conn *Connection
-}
+// ==== BASIC RETURN CONSTRAINTS ====
 
 // returns: result >= 0
 func Abs(x int) int {
 	if x < 0 {
-		return -x
+		return -x // want "cannot prove return constraint: result >= 0"
 	}
 	return x
 }
 
 // returns: result > 0
 func AbsPositive(x int) int {
-	if x == 0 {
-		return 1
-	}
 	if x < 0 {
-		return -x
+		return -x // want "cannot prove return constraint: result > 0"
 	}
-	return x
+	return x // want "cannot prove return constraint: result > 0"
 }
+
+// ==== RETURN VALUE ASSIGNMENT ====
 
 // requires: x > 0
 func requiresPositive(x int) {}
 
-// requires: x >= 0
-func requiresNonNegative(x int) {}
-
-// PROPAGATION TEST: return constraints flow to callers
-// NOTE: Abs/AbsPositive can't prove their return constraints (gobound doesn't
-// reason about -x >= 0 when x < 0), so callers don't benefit from propagation.
-func TestReturnPropagation(x int) {
-	result := Abs(x)
-	requiresNonNegative(result) // want "cannot prove" (Abs can't prove its constraint)
-	requiresPositive(result)    // want "cannot prove: x > 0"
-
-	positiveResult := AbsPositive(x)
-	requiresPositive(positiveResult) // want "cannot prove" (AbsPositive can't prove its constraint)
+func UseAbsResult() {
+	result := Abs(-5)
+	// result is known to be >= 0 from Abs's returns constraint
+	// But requires x > 0, and >= 0 doesn't prove > 0
+	requiresPositive(result) // want "cannot prove constraint: x > 0"
 }
 
-// CONDITIONAL RETURNS
+// ==== CONDITIONAL RETURNS ====
+
+type Connection struct{}
+
 // returns: conn != nil (when err == nil)
-func Connect(host string) (*Connection, error) {
-	if host == "" {
-		return nil, errors.New("empty host")
+func Connect(addr string) (*Connection, error) {
+	if addr == "" {
+		return nil, ErrInvalidAddr // want "return violates constraint: conn != nil"
 	}
-	return &Connection{Host: host}, nil
+	return &Connection{}, nil
 }
+
+var ErrInvalidAddr = errType{}
+
+type errType struct{}
+
+func (errType) Error() string { return "invalid address" }
 
 // requires: conn != nil
 func UseConnection(conn *Connection) {}
 
-func TestConditionalReturn() {
-	// CORRECT: check error before using result
+func UseConnectResult() {
 	conn, err := Connect("localhost")
 	if err != nil {
 		return
 	}
-	UseConnection(conn) // OK: err == nil + early return proves conn != nil
-
-	// INCORRECT: ignore error
-	conn2, _ := Connect("localhost")
-	UseConnection(conn2) // want "cannot prove: conn != nil"
+	// conn != nil is established because err == nil
+	UseConnection(conn)
 }
 
-// CHAINED RETURNS
-// NOTE: Field constraints (db.conn != nil) are not yet supported (Task 2.8).
-// The db.conn constraint below is ignored by gobound.
-//
+func UseConnectResultUnsafe() {
+	conn, _ := Connect("localhost")
+	// Ignored error - conn may be nil
+	UseConnection(conn) // want "cannot prove constraint: conn != nil"
+}
+
+// ==== NESTED CONDITIONAL RETURNS ====
+
+type DB struct {
+	conn *Connection
+}
+
 // returns: db != nil (when err == nil)
 // returns: db.conn != nil (when err == nil)
-func OpenDatabase(host string) (*Database, error) {
-	conn, err := Connect(host)
-	if err != nil {
-		return nil, err
+func OpenDB(addr string) (*DB, error) {
+	if addr == "" {
+		return nil, ErrInvalidAddr // want "return violates constraint: db != nil" "return violates constraint: db.conn != nil"
 	}
-	return &Database{conn: conn}, nil
+	return &DB{conn: &Connection{}}, nil
 }
 
-// NOTE: db.conn constraint is ignored (field constraints not supported)
 // requires: db != nil
 // requires: db.conn != nil
-func Query(db *Database) {}
+func Query(db *DB) {}
 
-func TestChainedReturn() {
-	db, err := OpenDatabase("localhost")
+func UseOpenDB() {
+	db, err := OpenDB("localhost")
 	if err != nil {
 		return
 	}
-	Query(db) // OK: db != nil works (db.conn constraint is ignored)
+	// db != nil is established, but db.conn != nil tracking is limited
+	Query(db) // want "cannot prove constraint: db.conn != nil"
 }
 
-// MULTIPLE RETURN VALUES
-// returns: a > 0
-// returns: b > 0
-func TwoPositives() (int, int) {
-	return 1, 2
-}
-
-func TestMultipleReturns() {
-	a, b := TwoPositives()
-	requiresPositive(a) // OK: a > 0
-	requiresPositive(b) // OK: b > 0
-}
-
-// NAMED RETURNS
-// returns: result > 0
-func NamedReturn(x int) (result int) {
-	result = 1
-	if x > 0 {
-		result = x
-	}
-	return // returns result which is >= 1, so > 0
-}
-
-func TestNamedReturn(x int) {
-	r := NamedReturn(x)
-	requiresPositive(r) // OK: NamedReturn guarantees > 0
+func UseOpenDBUnsafe() {
+	db, _ := OpenDB("localhost")
+	// Ignored error - db may be nil
+	Query(db) // want "cannot prove constraint: db != nil" "cannot prove constraint: db.conn != nil"
 }

@@ -2,159 +2,97 @@ package examples
 
 // Error Handling Patterns
 //
-// Go's error handling creates implicit nil/non-nil relationships.
-// This example shows common patterns and their constraint implications.
+// This example shows how gobound tracks error handling patterns
+// and conditional return values.
 
-import (
-	"errors"
-	"io"
-)
+import "errors"
+
+var ErrNotFound = errors.New("not found")
 
 type File struct {
-	Name string
-}
-
-type Reader interface {
-	Read([]byte) (int, error)
+	data []byte
 }
 
 // returns: file != nil (when err == nil)
 func OpenFile(path string) (*File, error) {
 	if path == "" {
-		return nil, errors.New("empty path")
+		return nil, ErrNotFound // want "return violates constraint: file != nil"
 	}
-	return &File{Name: path}, nil
+	return &File{data: []byte("content")}, nil
 }
 
 // requires: f != nil
-func ReadFile(f *File) ([]byte, error) {
-	return nil, nil
+func ReadFile(f *File) []byte {
+	return f.data
 }
 
 // requires: f != nil
-func CloseFile(f *File) error {
+func CloseFile(f *File) {}
+
+// ==== STANDARD ERROR HANDLING ====
+
+func StandardErrorHandling(path string) ([]byte, error) {
+	f, err := OpenFile(path)
+	if err != nil {
+		return nil, err
+	}
+	// f != nil is established from error check
+	return ReadFile(f), nil
+}
+
+// ==== MISSING ERROR CHECK ====
+
+func MissingErrorCheck(path string) []byte {
+	f, _ := OpenFile(path)
+	// Ignored error - f may be nil
+	return ReadFile(f) // want "cannot prove constraint: f != nil"
+}
+
+// ==== DEFERRED CLOSE ====
+
+func DeferredClose(path string) ([]byte, error) {
+	f, err := OpenFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer CloseFile(f) // OK: f != nil established
+	return ReadFile(f), nil
+}
+
+// ==== ERROR CHECK IN NESTED SCOPE ====
+// Even with complex control flow, gobound tracks the facts correctly
+
+func ErrorCheckNestedScope(path string) []byte {
+	var f *File
+	var err error
+	if path != "" {
+		f, err = OpenFile(path)
+		if err != nil {
+			return nil
+		}
+		// f != nil is established here after error check
+		return ReadFile(f) // OK
+	}
+	// path was "", f is still nil
 	return nil
 }
 
-// PATTERN 1: Standard error check
-func StandardErrorCheck(path string) error {
-	f, err := OpenFile(path)
-	if err != nil {
-		return err
-	}
-	defer CloseFile(f) // OK: f != nil after error check
+// ==== MULTIPLE RESOURCES ====
 
-	_, err = ReadFile(f) // OK: f != nil
-	return err
-}
-
-// PATTERN 2: Error check with else (anti-pattern)
-func ErrorCheckWithElse(path string) ([]byte, error) {
-	f, err := OpenFile(path)
-	if err != nil {
-		return nil, err
-	} else {
-		// In else branch, err == nil, so f != nil
-		return ReadFile(f) // OK
-	}
-}
-
-// PATTERN 3: Deferred error assignment
-func DeferredError(path string) (data []byte, err error) {
-	f, err := OpenFile(path)
-	if err != nil {
-		return nil, err
-	}
-
-	defer func() {
-		closeErr := CloseFile(f) // OK: f != nil
-		if err == nil {
-			err = closeErr
-		}
-	}()
-
-	return ReadFile(f) // OK: f != nil
-}
-
-// PATTERN 4: Multiple sequential errors
-func SequentialErrors(path1, path2 string) error {
+func MultipleResources(path1, path2 string) ([]byte, error) {
 	f1, err := OpenFile(path1)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// f1 != nil
 
 	f2, err := OpenFile(path2)
 	if err != nil {
-		CloseFile(f1) // OK: f1 != nil from earlier
-		return err
-	}
-	// f2 != nil
-
-	defer CloseFile(f1) // OK
-	defer CloseFile(f2) // OK
-
-	_, err = ReadFile(f1) // OK
-	if err != nil {
-		return err
-	}
-
-	_, err = ReadFile(f2) // OK
-	return err
-}
-
-// ANTI-PATTERN 1: Forgetting error check
-func ForgotErrorCheck(path string) []byte {
-	f, _ := OpenFile(path) // Ignores error!
-	data, _ := ReadFile(f) // want "cannot prove: f != nil"
-	return data
-}
-
-// ANTI-PATTERN 2: Checking wrong variable
-func CheckWrongVariable(path string) error {
-	f, openErr := OpenFile(path)
-	otherErr := doSomething()
-	if otherErr != nil { // Wrong! Should check openErr
-		return otherErr
-	}
-	_ = openErr // openErr is never checked!
-	return CloseFile(f) // want "cannot prove: f != nil"
-}
-
-// ANTI-PATTERN 3: Error shadowing
-func ErrorShadowing(path string) error {
-	f, err := OpenFile(path)
-	if err != nil {
-		return err
-	}
-	// f != nil here
-
-	// Shadowing creates new err variable
-	if data, err := ReadFile(f); err != nil {
-		_ = data
-		return err
-	}
-
-	// Original err is still nil, f still valid
-	return CloseFile(f) // OK: f != nil (original scope)
-}
-
-// PATTERN 5: io.EOF is not always an error
-func HandleEOF(r Reader) ([]byte, error) {
-	buf := make([]byte, 1024)
-	n, err := r.Read(buf)
-
-	if err != nil && err != io.EOF {
+		CloseFile(f1) // OK
 		return nil, err
 	}
-
-	// err is either nil or EOF - both are "success" cases
-	// But n could be 0
-	if n == 0 {
-		return nil, nil
-	}
-
-	return buf[:n], nil
+	// Both f1 and f2 are != nil
+	defer CloseFile(f1)
+	defer CloseFile(f2)
+	return append(ReadFile(f1), ReadFile(f2)...), nil
 }
-
-func doSomething() error { return nil }

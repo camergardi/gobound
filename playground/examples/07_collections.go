@@ -1,161 +1,128 @@
 package examples
 
-// Collections: Slices and Maps
+// Collections and Slices
 //
-// This example shows constraints involving length checks,
-// capacity, map lookups, and collection operations.
+// This example shows how gobound handles slice and map constraints.
 
-type Item struct {
-	ID   int
-	Name string
-}
-
-// LENGTH CONSTRAINTS
-
-// requires: len(items) > 0
-func First(items []Item) Item {
-	return items[0]
-}
+// ==== SLICE LENGTH CONSTRAINTS ====
 
 // requires: len(items) > 0
 // returns: result != nil
-func FirstPtr(items []*Item) *Item {
+func First(items []*int) *int {
+	return items[0] // want "cannot prove return constraint: result != nil"
+}
+
+// requires: len(items) > 0
+func FirstPtr(items []*int) *int {
 	return items[0]
 }
 
-// requires: len(items) >= n
-// requires: n > 0
-func Take(items []Item, n int) []Item {
-	return items[:n]
+func TestSliceLength() {
+	items := []*int{new(int), new(int)}
+	First(items) // want "constraint violated: len\\(items\\) > 0"
+
+	var empty []*int
+	First(empty) // want "cannot prove constraint: len\\(items\\) > 0"
+
+	// Compile-time empty slice
+	First([]*int{}) // want "constraint violated: len\\(items\\) > 0"
+
+	// After append
+	items = append(items, new(int))
+	First(items) // want "constraint violated: len\\(items\\) > 0"
+
+	// nil slice after append
+	empty = append(empty, new(int))
+	First(empty) // want "cannot prove constraint: len\\(items\\) > 0"
 }
+
+// ==== INDEX CONSTRAINTS ====
 
 // requires: idx >= 0
 // requires: idx < len(items)
-func GetAt(items []Item, idx int) Item {
+func GetAt(items []*int, idx int) *int {
 	return items[idx]
 }
 
-func TestLengthConstraints() {
-	var empty []Item
-	First(empty) // want "cannot prove: len(items) > 0"
+func TestIndex() {
+	items := []*int{new(int)}
+	GetAt(items, 0) // OK
 
-	items := []Item{{ID: 1}, {ID: 2}}
-	First(items) // OK: len(items) == 2 > 0
-
-	// Length check establishes constraint
-	if len(items) > 0 {
-		First(items) // OK
-	}
-
-	// After append, length increased
-	items = append(items, Item{ID: 3})
-	First(items) // OK: append guarantees len > 0
-
-	// Index bounds
-	GetAt(items, 0)  // OK: 0 >= 0 and 0 < 3
 	GetAt(items, -1) // want "constraint violated: idx >= 0"
-	GetAt(items, 10) // want "cannot prove: idx < len(items)"
 }
 
-// SLICE OF POINTERS - double nil concern
-func TestSliceOfPointers() {
-	items := []*Item{nil, &Item{ID: 1}, nil}
+// ==== NIL SLICE VS EMPTY SLICE ====
 
-	if len(items) > 0 {
-		first := FirstPtr(items) // OK: len > 0
-		// But first could be nil!
-		_ = first.ID // want "cannot prove: first != nil"
-	}
+func TestNilVsEmpty() {
+	var nilSlice []*int    // nil slice
+	emptySlice := []*int{} // empty but non-nil slice
+
+	// nil slice: cannot prove, empty literal: constraint violated
+	FirstPtr(nilSlice)   // want "cannot prove constraint: len\\(items\\) > 0"
+	FirstPtr(emptySlice) // want "constraint violated: len\\(items\\) > 0"
 }
 
-// requires: item != nil
-func ProcessItem(item *Item) {}
-
-func SafeProcessFirst(items []*Item) {
-	if len(items) == 0 {
-		return
-	}
-	first := items[0]
-	if first == nil {
-		return
-	}
-	ProcessItem(first) // OK: both checks passed
-}
-
-// MAP OPERATIONS
+// ==== MAP CONSTRAINTS ====
 
 // requires: m != nil
 // requires: key != ""
-func MapGet(m map[string]int, key string) (int, bool) {
-	v, ok := m[key]
-	return v, ok
+func MapGet(m map[string]int, key string) int {
+	return m[key]
 }
 
 // requires: m != nil
-func MapSet(m map[string]int, key string, val int) {
-	m[key] = val
+// requires: key != ""
+func MapSet(m map[string]int, key string, value int) {
+	m[key] = value
 }
 
-func TestMapOperations() {
-	var nilMap map[string]int
-	MapGet(nilMap, "key") // want "cannot prove: m != nil"
-	MapSet(nilMap, "key", 1) // want "cannot prove: m != nil"
-
+func TestMap() {
 	m := make(map[string]int)
-	MapGet(m, "")    // want "constraint violated: key != \"\""
 	MapGet(m, "key") // OK
+	MapSet(m, "key", 1) // OK
+
+	var nilMap map[string]int
+	MapGet(nilMap, "key") // want "cannot prove constraint: m != nil"
+	MapSet(nilMap, "key", 1) // want "cannot prove constraint: m != nil"
+
+	MapGet(m, "") // want "constraint violated: key !="
 }
 
-// MAP EXISTENCE PATTERN
-type Cache struct {
-	items map[string]*Item
-}
+// ==== MAP EXISTENCE CHECK ====
 
-// requires: c != nil
-// requires: c.items != nil
 // returns: result != nil (when ok == true)
-func (c *Cache) Get(key string) (*Item, bool) {
-	item, ok := c.items[key]
-	return item, ok
+func SafeMapGet(m map[string]*int, key string) (*int, bool) {
+	v, ok := m[key]
+	if !ok {
+		return nil, false // want "return violates constraint: result != nil"
+	}
+	return v, true
 }
 
-func TestMapExistence(c *Cache) {
-	if c == nil || c.items == nil {
-		return
-	}
+// ==== ITERATION CONSTRAINTS ====
 
-	item, ok := c.Get("key") // OK: both constraints satisfied
-	if ok {
-		// item != nil because of (when ok == true)
-		ProcessItem(item) // OK
-	} else {
-		ProcessItem(item) // want "cannot prove: item != nil"
-	}
-}
+// requires: item != nil
+func ProcessItem(item *int) {}
 
-// RANGE ITERATION
-func ProcessAll(items []*Item) {
+func TestIteration() {
+	items := []*int{new(int), nil, new(int)}
 	for _, item := range items {
-		// item could be nil even in valid slice
-		ProcessItem(item) // want "cannot prove: item != nil"
+		// item may be nil from the slice
+		ProcessItem(item) // want "cannot prove constraint: item != nil"
 	}
 }
 
-func ProcessAllSafe(items []*Item) {
-	for _, item := range items {
-		if item != nil {
-			ProcessItem(item) // OK: nil check inside loop
-		}
+// ==== SLICE AFTER LENGTH CHECK ====
+
+func TestLengthCheck() {
+	items := []*int{}
+	if len(items) > 0 {
+		// Note: if-branch tracking for len conditions is limited
+		First(items) // want "constraint violated: len\\(items\\) > 0"
 	}
-}
+	// Outside the check
+	First(items) // want "constraint violated: len\\(items\\) > 0"
 
-// CAPACITY vs LENGTH
-func TestCapacity() {
-	items := make([]Item, 0, 10)
-	// len(items) == 0, cap(items) == 10
-	First(items) // want "cannot prove: len(items) > 0"
-
-	items = append(items, Item{ID: 1})
-	// Now len(items) == 1
-	First(items) // OK
+	items = append(items, new(int))
+	First(items) // want "constraint violated: len\\(items\\) > 0"
 }

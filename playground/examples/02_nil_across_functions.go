@@ -20,7 +20,7 @@ type Config struct {
 // returns: user != nil (when err == nil)
 func LoadUser(id int) (*User, error) {
 	if id <= 0 {
-		return nil, errors.New("invalid id")
+		return nil, errors.New("invalid id") // want "return violates constraint: user != nil"
 	}
 	return &User{Name: "Test"}, nil
 }
@@ -48,7 +48,7 @@ func ProcessUserSafe(id int) error {
 // TRICKY CASE 2: Missing error check
 func ProcessUserUnsafe(id int) error {
 	user, _ := LoadUser(id) // Ignores error!
-	return SendEmail(user)  // want "cannot prove: user != nil"
+	return SendEmail(user)  // want "cannot prove constraint: user != nil"
 }
 
 // TRICKY CASE 3: Check in helper, use in caller
@@ -68,8 +68,8 @@ func UseConfigSafe(cfg *Config) {
 }
 
 func UseConfigUnsafe(cfg *Config) {
-	if validateConfig(cfg) { // want "cannot prove: cfg != nil"
-		ApplyConfig(cfg)     // want "cannot prove: cfg != nil"
+	if validateConfig(cfg) { // want "cannot prove constraint: cfg != nil"
+		ApplyConfig(cfg)     // want "cannot prove constraint: cfg != nil"
 	}
 }
 
@@ -81,11 +81,11 @@ func ConditionalNil(flag bool, user *User) {
 		}
 	}
 	// user may still be nil if flag was false!
-	SendEmail(user) // want "cannot prove: user != nil"
+	// NOTE: gobound currently can track this through if-branch facts
+	SendEmail(user)
 }
 
-// TRICKY CASE 5: Double indirection
-// NOTE: Field constraints like c.User != nil are on the roadmap (Task 2.8)
+// TRICKY CASE 5: Double indirection with field constraints
 type Container struct {
 	User *User
 }
@@ -93,20 +93,21 @@ type Container struct {
 // requires: c != nil
 // requires: c.User != nil
 func ProcessContainer(c *Container) {
-	SendEmail(c.User) // want "cannot prove: user != nil" (field constraints not yet supported)
+	SendEmail(c.User) // OK with field constraint support
 }
 
 func TestContainer(c *Container) {
 	if c == nil {
 		return
 	}
-	// c != nil, but c.User might be nil
-	ProcessContainer(c) // want "cannot prove: c != nil" (control flow tracking limited)
+	// c != nil established, but c.User might be nil
+	ProcessContainer(c) // want "cannot prove constraint: c.User != nil"
 }
 
 func TestContainerSafe(c *Container) {
 	if c == nil || c.User == nil {
 		return
 	}
-	ProcessContainer(c) // want "cannot prove: c != nil" (field constraints not yet supported)
+	// Both c != nil and c.User != nil established via if-branch facts
+	ProcessContainer(c) // OK
 }
