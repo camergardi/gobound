@@ -76,3 +76,208 @@ func hasNonNegative(n int) {
 	needsNonNegative(n) // OK - same constraint
 	needsPositive(n)    // want "cannot prove constraint: a > 0"
 }
+
+// ===========================================================================
+// EDGE CASES: Variadic parameters
+// ===========================================================================
+
+// requires: items != nil
+func useVariadic(items ...int) {}
+
+// requires: vals != nil
+func passVariadic(vals ...int) {
+	useVariadic(vals...) // OK - vals is constrained
+}
+
+// ===========================================================================
+// EDGE CASES: Parameter passed multiple times
+// ===========================================================================
+
+// requires: a != nil
+// requires: b != nil
+func takeTwoPtrs(a, b *int) {}
+
+// requires: x != nil
+func passParamTwice(x *int) {
+	takeTwoPtrs(x, x) // OK - x satisfies both constraints
+}
+
+// ===========================================================================
+// EDGE CASES: Different operators
+// ===========================================================================
+
+// requires: x > 0
+func wantsPositive(x int) {}
+
+// requires: x >= 1
+func hasAtLeastOne(x int) {
+	// x >= 1 should satisfy x > 0 in theory, but we use exact matching
+	wantsPositive(x) // want "cannot prove constraint: x > 0"
+}
+
+// requires: x > 0
+func hasPositive(x int) {
+	wantsPositive(x) // OK - same constraint
+}
+
+// ===========================================================================
+// EDGE CASES: Interface parameters
+// ===========================================================================
+
+type Reader interface {
+	Read() []byte
+}
+
+// requires: r != nil
+func readFrom(r Reader) {}
+
+// requires: reader != nil
+func wrapReader(reader Reader) {
+	readFrom(reader) // OK - reader is constrained
+}
+
+// ===========================================================================
+// EDGE CASES: Slice parameter
+// ===========================================================================
+
+// requires: data != nil
+func processSlice(data []byte) {}
+
+// requires: input != nil
+func handleSlice(input []byte) {
+	processSlice(input) // OK - input is constrained
+}
+
+// ===========================================================================
+// EDGE CASES: Map parameter
+// ===========================================================================
+
+// requires: m != nil
+func processMap(m map[string]int) {}
+
+// requires: dict != nil
+func handleMap(dict map[string]int) {
+	processMap(dict) // OK - dict is constrained
+}
+
+// ===========================================================================
+// EDGE CASES: Channel parameter
+// ===========================================================================
+
+// requires: ch != nil
+func processChan(ch chan int) {}
+
+// requires: c != nil
+func handleChan(c chan int) {
+	processChan(c) // OK - c is constrained
+}
+
+// ===========================================================================
+// EDGE CASES: Pointer to struct parameter
+// ===========================================================================
+
+type Data struct {
+	Value int
+}
+
+// requires: d != nil
+func processData(d *Data) {}
+
+// requires: data != nil
+func handleData(data *Data) {
+	processData(data) // OK - data is constrained
+}
+
+// ===========================================================================
+// EDGE CASES: Function parameter
+// ===========================================================================
+
+// requires: fn != nil
+func callFunc(fn func()) {}
+
+// requires: callback != nil
+func withCallback(callback func()) {
+	callFunc(callback) // OK - callback is constrained
+}
+
+// ===========================================================================
+// EDGE CASES: Error parameter (special case for Go)
+// ===========================================================================
+
+// requires: err != nil
+func handleError(err error) {}
+
+// requires: e != nil
+func processError(e error) {
+	handleError(e) // OK - e is constrained
+}
+
+// ===========================================================================
+// EDGE CASES: Mixed constrained and unconstrained parameters
+// ===========================================================================
+
+// requires: a != nil
+// requires: c != nil
+func needsAC(a, b, c *int) {}
+
+// requires: x != nil
+// requires: z != nil
+func hasXZ(x, y, z *int) {
+	needsAC(x, y, z) // OK - x and z satisfy a and c, b is unconstrained
+}
+
+// requires: x != nil
+func hasOnlyX(x, y, z *int) {
+	needsAC(x, y, z) // want "cannot prove constraint: c != nil"
+}
+
+// ===========================================================================
+// EDGE CASES: Nested function calls with parameter propagation
+// ===========================================================================
+
+// requires: inner != nil
+func deepInner(inner *int) {}
+
+// requires: middle != nil
+func deepMiddle(middle *int) {
+	deepInner(middle) // OK - middle is constrained
+}
+
+// requires: outer != nil
+func deepOuter(outer *int) {
+	deepMiddle(outer) // OK - outer is constrained
+}
+
+// ===========================================================================
+// EDGE CASES: Parameter with different constraint types
+// ===========================================================================
+
+// requires: val == 42
+func needsExact42(val int) {}
+
+// requires: x == 42
+func hasExact42(x int) {
+	needsExact42(x) // OK - same constraint
+}
+
+// requires: x == 0
+func hasExact0(x int) {
+	needsExact42(x) // want "cannot prove constraint: val == 42"
+}
+
+// ===========================================================================
+// EDGE CASES: String constraints on parameters
+// ===========================================================================
+
+// requires: s == "test"
+func needsTestString(s string) {}
+
+// requires: str == "test"
+func hasTestString(str string) {
+	needsTestString(str) // OK - same constraint
+}
+
+// requires: str != ""
+func hasNonEmptyString(str string) {
+	needsTestString(str) // want `cannot prove constraint: s == "test"`
+}

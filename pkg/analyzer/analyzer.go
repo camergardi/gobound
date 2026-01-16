@@ -527,8 +527,8 @@ func extractConditionFact(cond ast.Expr, pass *analysis.Pass) (varName, op, valu
 		return "", "", "", false
 	}
 
-	// Try to get variable from left side first
-	if ident, isIdent := binExpr.X.(*ast.Ident); isIdent {
+	// Try to get variable from left side first (skip built-in identifiers like nil, true, false)
+	if ident, isIdent := binExpr.X.(*ast.Ident); isIdent && !isBuiltinIdent(ident.Name) {
 		varName = ident.Name
 		// Get operator
 		switch binExpr.Op {
@@ -553,7 +553,7 @@ func extractConditionFact(cond ast.Expr, pass *analysis.Pass) (varName, op, valu
 	}
 
 	// Check right side (handles cases like nil != x, 0 < x)
-	if ident, isIdent := binExpr.Y.(*ast.Ident); isIdent {
+	if ident, isIdent := binExpr.Y.(*ast.Ident); isIdent && !isBuiltinIdent(ident.Name) {
 		varName = ident.Name
 		// Get operator - need to flip for comparisons
 		switch binExpr.Op {
@@ -578,6 +578,35 @@ func extractConditionFact(cond ast.Expr, pass *analysis.Pass) (varName, op, valu
 	}
 
 	return "", "", "", false
+}
+
+// isBuiltinIdent checks if an identifier name is a Go builtin that shouldn't be treated as a variable.
+func isBuiltinIdent(name string) bool {
+	switch name {
+	case "nil", "true", "false", "iota":
+		return true
+	}
+	return false
+}
+
+// negateOperator returns the logical negation of a comparison operator.
+// For example, "==" becomes "!=", ">" becomes "<=".
+func negateOperator(op string) string {
+	switch op {
+	case "==":
+		return "!="
+	case "!=":
+		return "=="
+	case ">":
+		return "<="
+	case "<":
+		return ">="
+	case ">=":
+		return "<"
+	case "<=":
+		return ">"
+	}
+	return ""
 }
 
 // collectAllIfBranchFacts collects facts from if-statement conditions.
@@ -625,6 +654,29 @@ func collectAllIfBranchFacts(pass *analysis.Pass, insp *inspector.Inspector, fun
 				startPos:   ifStmt.Body.Lbrace,
 				endPos:     ifStmt.Body.Rbrace,
 			})
+
+			// Add fact for the else branch (negated constraint)
+			if ifStmt.Else != nil {
+				negatedOp := negateOperator(op)
+				if negatedOp != "" {
+					negatedConstraint := types.Constraint{
+						Variable: varName,
+						Operator: negatedOp,
+						Value:    value,
+						Raw:      varName + " " + negatedOp + " " + value,
+					}
+					// Handle else block
+					if elseBlock, ok := ifStmt.Else.(*ast.BlockStmt); ok {
+						result[funcName] = append(result[funcName], ifBranchFact{
+							varName:    varName,
+							constraint: negatedConstraint,
+							startPos:   elseBlock.Lbrace,
+							endPos:     elseBlock.Rbrace,
+						})
+					}
+					// Handle else-if chain (the else-if condition will be handled in its own iteration)
+				}
+			}
 
 			// Handle early-return pattern: if x == nil { return/panic/continue/break }
 			// After such a block, x != nil is known for the rest of the function
