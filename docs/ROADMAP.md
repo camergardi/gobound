@@ -19,6 +19,8 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 2.6 | Parameter Constraint Propagation | ✅ Done |
 | 2.7 | If-Branch Fact Propagation | ✅ Done |
 | 2.8 | Field/Selector Constraint Support | ⬜ TODO |
+| 2.9 | Compound Condition Facts (&&, \|\|) | ⬜ TODO |
+| 2.10 | Boolean Variable Fact Tracking | ⬜ TODO |
 | 3.1 | Standard Library Knowledge | ✅ Done |
 | 3.2 | Ensures (Post-conditions) | ⬜ TODO |
 | 3.3 | Cross-Package Constraints | ⬜ TODO |
@@ -31,7 +33,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 4.3 | Auto-Fix Suggestions | ✅ Done |
 | 4.4 | IDE Integration (via go/analysis) | ✅ Done |
 
-**Completed: 17/22 tasks (77%)**
+**Completed: 17/24 tasks (71%)**
 
 ---
 
@@ -818,6 +820,247 @@ func ProcessData(data []byte) {}
 func ProcessContainerData(c *Container) {
     ProcessData(c.Data)  // want no error
 }
+```
+
+---
+
+### Task 2.9: Compound Condition Facts (&&, ||)
+
+**Context:**
+When an if-statement has compound conditions using `&&` or `||`, the individual facts should be extracted and tracked appropriately.
+
+**Current behavior:**
+```go
+func process(x, y *int) {
+    if x != nil && y != nil {
+        useNonNil(x)  // WARNING: cannot prove x != nil
+        useNonNil(y)  // WARNING: cannot prove y != nil
+    }
+}
+```
+
+**Expected behavior:**
+```go
+func process(x, y *int) {
+    if x != nil && y != nil {
+        useNonNil(x)  // PASS: both x != nil and y != nil are known
+        useNonNil(y)  // PASS
+    }
+}
+```
+
+**Implementation approach:**
+
+1. **Parse compound conditions:**
+   - When condition is `*ast.BinaryExpr` with `&&` or `||` operator
+   - Recursively extract facts from left and right operands
+
+2. **AND (`&&`) handling:**
+   - Inside the if-body, ALL conditions are true
+   - `if A && B { }` → facts: A is true, B is true
+   - Both facts apply within the if-body
+
+3. **OR (`||`) handling:**
+   - Inside the if-body, AT LEAST ONE condition is true
+   - `if A || B { }` → cannot assert either A or B individually
+   - However, in the else-branch, NEITHER is true (both A and B are false)
+   - `if A || B { } else { }` → in else: !A and !B
+
+4. **Nested compound conditions:**
+   - `if (a && b) || c { }` → complex, may defer
+   - Start with simple: `A && B` and `A || B` at top level
+
+**Files to modify:**
+- `pkg/analyzer/analyzer.go` - Extend `extractConditionFact()` to handle `&&` and `||`
+
+**Acceptance criteria:**
+- [ ] `if x != nil && y != nil { use(x); use(y) }` → both pass
+- [ ] `if x > 0 && y > 0 { needsPositive(x); needsPositive(y) }` → both pass
+- [ ] `if x != nil || y != nil { use(x) }` → still warns (correct)
+- [ ] `if x == nil || y == nil { return } use(x); use(y)` → both pass (De Morgan)
+- [ ] Mixed: `if x != nil && n > 0 { use(x); needsPositive(n) }` → both pass
+
+**Anti-patterns to avoid:**
+- Don't try to handle deeply nested compound conditions initially
+- Don't break existing simple condition handling
+- Be careful with operator precedence
+
+**Test cases to add:**
+```go
+// testdata/src/compound/compound.go
+
+// requires: x != nil
+func useNonNil(x *int) {}
+
+// requires: n > 0
+func needsPositive(n int) {}
+
+func testAndBothNonNil(x, y *int) {
+    if x != nil && y != nil {
+        useNonNil(x)  // want no error
+        useNonNil(y)  // want no error
+    }
+}
+
+func testAndMixed(x *int, n int) {
+    if x != nil && n > 0 {
+        useNonNil(x)     // want no error
+        needsPositive(n) // want no error
+    }
+}
+
+func testOrEarlyReturn(x, y *int) {
+    if x == nil || y == nil {
+        return
+    }
+    // De Morgan: !(x == nil || y == nil) => x != nil && y != nil
+    useNonNil(x)  // want no error
+    useNonNil(y)  // want no error
+}
+
+func testOrCannotProve(x, y *int) {
+    if x != nil || y != nil {
+        // At least one is non-nil, but don't know which
+        useNonNil(x)  // want "cannot prove"
+        useNonNil(y)  // want "cannot prove"
+    }
+}
+
+func testTripleAnd(a, b, c *int) {
+    if a != nil && b != nil && c != nil {
+        useNonNil(a)  // want no error
+        useNonNil(b)  // want no error
+        useNonNil(c)  // want no error
+    }
+}
+```
+
+---
+
+### Task 2.10: Boolean Variable Fact Tracking
+
+**Context:**
+When a boolean variable is assigned from a condition, and then used in an if-statement, the underlying fact should be tracked.
+
+**Current behavior:**
+```go
+func process(x *int) {
+    isValid := x != nil
+    if isValid {
+        useNonNil(x)  // WARNING: cannot prove x != nil
+    }
+}
+```
+
+**Expected behavior:**
+```go
+func process(x *int) {
+    isValid := x != nil
+    if isValid {
+        useNonNil(x)  // PASS: isValid means x != nil
+    }
+}
+```
+
+**Implementation approach:**
+
+1. **Track boolean assignments:**
+   - When `boolVar := condition` is encountered
+   - Parse the condition and store: `boolVar → {variable: "x", op: "!=", value: "nil"}`
+
+2. **Resolve boolean conditions:**
+   - When `if boolVar { }` is encountered
+   - Look up what `boolVar` represents
+   - Apply the underlying fact
+
+3. **Handle negation:**
+   - `if !isValid { }` → apply negated fact
+   - `isInvalid := x == nil; if !isInvalid { }` → x != nil
+
+4. **Scope and reassignment:**
+   - Track position of boolean assignment
+   - If boolean is reassigned, invalidate previous fact
+   - Only apply fact if boolean hasn't been modified
+
+**Files to modify:**
+- `pkg/analyzer/analyzer.go` - Track boolean variable assignments
+- New map: `booleanFacts map[string]conditionFact`
+
+**Acceptance criteria:**
+- [ ] `ok := x != nil; if ok { use(x) }` → passes
+- [ ] `ok := x > 0; if ok { needsPositive(x) }` → passes
+- [ ] `ok := x != nil; if !ok { return }; use(x)` → passes
+- [ ] `ok := true; if ok { use(x) }` → still warns (ok doesn't encode x's state)
+- [ ] Reassignment invalidates: `ok := x != nil; ok = false; if ok { use(x) }` → warns
+
+**Anti-patterns to avoid:**
+- Don't track complex boolean expressions (`ok := x != nil && y > 0`)
+- Don't track boolean fields (`s.isValid`)
+- Don't track booleans passed as parameters
+- Start simple: local variable, direct condition assignment
+
+**Test cases to add:**
+```go
+// testdata/src/boolfact/boolfact.go
+
+// requires: x != nil
+func useNonNil(x *int) {}
+
+// requires: n > 0
+func needsPositive(n int) {}
+
+func testBooleanNilCheck(x *int) {
+    isNonNil := x != nil
+    if isNonNil {
+        useNonNil(x)  // want no error
+    }
+}
+
+func testBooleanNumericCheck(n int) {
+    isPositive := n > 0
+    if isPositive {
+        needsPositive(n)  // want no error
+    }
+}
+
+func testBooleanNegation(x *int) {
+    isNil := x == nil
+    if !isNil {
+        useNonNil(x)  // want no error
+    }
+}
+
+func testBooleanEarlyReturn(x *int) {
+    isNil := x == nil
+    if isNil {
+        return
+    }
+    useNonNil(x)  // want no error
+}
+
+func testBooleanReassignment(x *int) {
+    ok := x != nil
+    ok = false  // Reassigned - invalidates fact
+    if ok {
+        useNonNil(x)  // want "cannot prove" - ok no longer means x != nil
+    }
+}
+
+func testBooleanUnrelated(x *int) {
+    ok := true  // Not a condition about x
+    if ok {
+        useNonNil(x)  // want "cannot prove"
+    }
+}
+
+func testBooleanFromCall(x *int) {
+    ok := someCheck()  // Can't track through function calls
+    if ok {
+        useNonNil(x)  // want "cannot prove"
+    }
+}
+
+func someCheck() bool { return true }
 ```
 
 ---
