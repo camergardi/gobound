@@ -16,12 +16,12 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 2.3 | `len()` Constraint Verification | ✅ Done |
 | 2.4 | Map Existence Checks | ⬜ TODO |
 | 2.5 | Type Assertion Tracking | ⬜ TODO |
-| 2.6 | Parameter Constraint Propagation | ⬜ TODO |
-| 2.7 | If-Branch Fact Propagation | ⬜ TODO |
+| 2.6 | Parameter Constraint Propagation | ✅ Done |
+| 2.7 | If-Branch Fact Propagation | ✅ Done |
 | 3.1 | Standard Library Knowledge | ⬜ TODO |
 | 3.2 | Ensures (Post-conditions) | ⬜ TODO |
 | 3.3 | Cross-Package Constraints | ⬜ TODO |
-| 4.1 | Bulk Ignore Directives | ⬜ TODO |
+| 4.1 | Bulk Ignore Directives | ✅ Done |
 | 5.1 | Control Flow Graph (CFG) Construction | ⬜ TODO |
 | 5.2 | SSA-Based Fact Tracking | ⬜ TODO |
 | 5.3 | Inter-Procedural Analysis | ⬜ TODO |
@@ -30,7 +30,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 4.3 | Auto-Fix Suggestions | ✅ Done |
 | 4.4 | IDE Integration (via go/analysis) | ✅ Done |
 
-**Completed: 11/21 tasks (52%)**
+**Completed: 14/21 tasks (67%)**
 
 ---
 
