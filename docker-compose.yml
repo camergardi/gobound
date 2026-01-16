@@ -7,13 +7,32 @@ services:
       - PORT=8080
       - GOPROXY=off
     restart: unless-stopped
-    # Security: limit resources
+
+    # Security: resource limits
     deploy:
       resources:
         limits:
           memory: 512M
           cpus: '1.0'
-    # Security: read-only filesystem, temp space for analysis
+
+    # Security: read-only filesystem with temp space
     read_only: true
     tmpfs:
       - /tmp:size=100M,mode=1777
+
+    # Security: drop all capabilities, add only what's needed
+    cap_drop:
+      - ALL
+
+    # Security: prevent privilege escalation
+    security_opt:
+      - no-new-privileges:true
+
+    # Security: limit syscalls (use default docker seccomp profile)
+    # For even stricter, create custom seccomp profile
+
+    # Security: prevent container from gaining new privileges
+    privileged: false
+
+    # Security: use user namespace (if supported)
+    # userns_mode: "host"
