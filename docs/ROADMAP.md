@@ -18,7 +18,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 2.5 | Type Assertion Tracking | ✅ Done |
 | 2.6 | Parameter Constraint Propagation | ✅ Done |
 | 2.7 | If-Branch Fact Propagation | ✅ Done |
-| 2.8 | Field/Selector Constraint Support | ⬜ TODO |
+| 2.8 | Field/Selector Constraint Support | ✅ Done |
 | 2.9 | Compound Condition Facts (&&, \|\|) | ✅ Done |
 | 2.10 | Boolean Variable Fact Tracking | ⬜ TODO |
 | 3.1 | Standard Library Knowledge | ✅ Done |
@@ -33,7 +33,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 4.3 | Auto-Fix Suggestions | ✅ Done |
 | 4.4 | IDE Integration (via go/analysis) | ✅ Done |
 
-**Completed: 18/24 tasks (75%)**
+**Completed: 19/24 tasks (79%)**
 
 ---
 

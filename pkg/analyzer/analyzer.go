@@ -709,11 +709,26 @@ func collectParameterFacts(funcConstraints map[string]*funcInfo) map[string][]pa
 						constraint: req,
 					})
 				}
+				// Also handle field selectors: c.User for param c
+				// This allows `// requires: c.User != nil` to be tracked
+				if strings.HasPrefix(req.Variable, paramName+".") {
+					result[funcName] = append(result[funcName], parameterFact{
+						paramName:  req.Variable, // Store full path like "c.User"
+						constraint: req,
+					})
+				}
 			}
 			// Also check receiver for methods
 			if info.receiverName != "" && req.Variable == info.receiverName {
 				result[funcName] = append(result[funcName], parameterFact{
 					paramName:  info.receiverName,
+					constraint: req,
+				})
+			}
+			// Handle field selectors on receiver: r.Field for receiver r
+			if info.receiverName != "" && strings.HasPrefix(req.Variable, info.receiverName+".") {
+				result[funcName] = append(result[funcName], parameterFact{
+					paramName:  req.Variable, // Store full path like "r.Field"
 					constraint: req,
 				})
 			}
@@ -725,7 +740,7 @@ func collectParameterFacts(funcConstraints map[string]*funcInfo) map[string][]pa
 
 // extractConditionFact extracts a constraint from a binary comparison.
 // Returns variable name, operator, value, and success flag.
-// Handles: x != nil, x == nil, x > 0, x < 10, nil != x, etc.
+// Handles: x != nil, x == nil, x > 0, x < 10, nil != x, c.User != nil, etc.
 //
 // requires: pass != nil
 func extractConditionFact(cond ast.Expr, pass *analysis.Pass) (varName, op, value string, ok bool) {
@@ -734,9 +749,10 @@ func extractConditionFact(cond ast.Expr, pass *analysis.Pass) (varName, op, valu
 		return "", "", "", false
 	}
 
-	// Try to get variable from left side first (skip built-in identifiers like nil, true, false)
-	if ident, isIdent := binExpr.X.(*ast.Ident); isIdent && !isBuiltinIdent(ident.Name) {
-		varName = ident.Name
+	// Try to get variable/selector from left side first
+	// Handles both simple identifiers (x) and selectors (c.User)
+	if leftVar, isVar := getConditionVariable(binExpr.X); isVar {
+		varName = leftVar
 		// Get operator
 		switch binExpr.Op {
 		case token.NEQ:
@@ -759,9 +775,9 @@ func extractConditionFact(cond ast.Expr, pass *analysis.Pass) (varName, op, valu
 		return varName, op, value, true
 	}
 
-	// Check right side (handles cases like nil != x, 0 < x)
-	if ident, isIdent := binExpr.Y.(*ast.Ident); isIdent && !isBuiltinIdent(ident.Name) {
-		varName = ident.Name
+	// Check right side (handles cases like nil != x, nil != c.User, 0 < x)
+	if rightVar, isVar := getConditionVariable(binExpr.Y); isVar {
+		varName = rightVar
 		// Get operator - need to flip for comparisons
 		switch binExpr.Op {
 		case token.NEQ:
@@ -785,6 +801,36 @@ func extractConditionFact(cond ast.Expr, pass *analysis.Pass) (varName, op, valu
 	}
 
 	return "", "", "", false
+}
+
+// getConditionVariable extracts a variable name from an expression for condition checking.
+// Returns the variable name (or selector path) and true if this is a valid variable expression.
+// Filters out builtin identifiers like nil, true, false.
+func getConditionVariable(expr ast.Expr) (string, bool) {
+	// Handle simple identifier
+	if ident, isIdent := expr.(*ast.Ident); isIdent {
+		if isBuiltinIdent(ident.Name) {
+			return "", false
+		}
+		return ident.Name, true
+	}
+
+	// Handle selector expression (c.User, c.User.Email)
+	if sel, isSel := expr.(*ast.SelectorExpr); isSel {
+		// Build the full selector path
+		base, ok := getConditionVariable(sel.X)
+		if !ok {
+			return "", false
+		}
+		return base + "." + sel.Sel.Name, true
+	}
+
+	// Handle parenthesized expression
+	if paren, isParen := expr.(*ast.ParenExpr); isParen {
+		return getConditionVariable(paren.X)
+	}
+
+	return "", false
 }
 
 // isBuiltinIdent checks if an identifier name is a Go builtin that shouldn't be treated as a variable.
@@ -1538,14 +1584,37 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 		}
 
 		// Check parameter constraints
-		paramIdx := findParamIndex(constraintVar, info.paramNames)
+		paramIdx, fieldSuffix := findParamIndex(constraintVar, info.paramNames)
 
 		if paramIdx < 0 || paramIdx >= len(call.Args) {
 			continue
 		}
 
 		arg := call.Args[paramIdx]
-		result := checkArgAgainstConstraintWithContext(pass, arg, constraint, activeAssumes, activeLiterals, activeAliases, activeReturnFacts, funcConstraints, activeParamFacts, activeIfBranchFacts)
+
+		// For field selector constraints like c.User != nil, we need to check if arg.User != nil is known
+		// Transform the constraint to use the argument's name instead of the parameter name
+		var result checkResult
+		if fieldSuffix != "" {
+			// Build the substituted expression: argName + fieldSuffix (e.g., "myContainer" + ".User")
+			argStr, ok := getSelectorString(arg)
+			if !ok {
+				// Can't get argument string, fall back to unknown
+				result = unknown
+			} else {
+				substitutedVar := argStr + fieldSuffix
+				// Create a constraint with the substituted variable
+				substConstraint := types.Constraint{
+					Variable: substitutedVar,
+					Operator: constraint.Operator,
+					Value:    constraint.Value,
+					Raw:      constraint.Raw,
+				}
+				result = checkFieldConstraint(substConstraint, activeParamFacts, activeIfBranchFacts)
+			}
+		} else {
+			result = checkArgAgainstConstraintWithContext(pass, arg, constraint, activeAssumes, activeLiterals, activeAliases, activeReturnFacts, funcConstraints, activeParamFacts, activeIfBranchFacts)
+		}
 
 		switch result {
 		case violated:
@@ -1713,6 +1782,28 @@ func getActiveIfBranchFacts(pass *analysis.Pass, funcIfBranchFacts map[string][]
 	return result
 }
 
+// checkFieldConstraint checks if a field selector constraint is satisfied by parameter facts or if-branch facts.
+// Used for constraints like c.User != nil when we need to check if the substituted arg.User != nil is known.
+func checkFieldConstraint(constraint types.Constraint, paramFacts []parameterFact, ifBranchFacts []types.Constraint) checkResult {
+	varName := constraint.Variable
+
+	// Check parameter facts
+	for _, pf := range paramFacts {
+		if pf.paramName == varName && constraintSatisfies(pf.constraint, constraint) {
+			return satisfied
+		}
+	}
+
+	// Check if-branch facts
+	for _, fact := range ifBranchFacts {
+		if fact.Variable == varName && constraintSatisfies(fact, constraint) {
+			return satisfied
+		}
+	}
+
+	return unknown
+}
+
 // checkArgAgainstConstraintWithContext extends checkArgAgainstConstraint with additional context.
 // It considers literal assignments, return facts, error check facts, function return constraints,
 // parameter facts from the caller's requires annotations, variable aliases, and if-branch facts.
@@ -1763,35 +1854,38 @@ func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, con
 		}
 	}
 
-	// Check parameter facts: if arg is an identifier matching a parameter with a constraint
+	// Check parameter facts: if arg is an identifier or selector matching a parameter with a constraint
 	// that satisfies the required constraint, we're good.
 	// e.g., outer(x *int) has "requires: x != nil", and calls inner(x) which also requires != nil
+	// Also handles field selectors: "requires: c.User != nil" with call inner(c.User)
 	// Also check aliases: if arg is an alias of a constrained parameter, propagate the constraint.
-	if ident, ok := arg.(*ast.Ident); ok {
-		// Direct parameter check
+	if selectorStr, ok := getSelectorString(arg); ok {
+		// Direct parameter/field check
 		for _, pf := range paramFacts {
-			if pf.paramName == ident.Name && constraintSatisfies(pf.constraint, constraint) {
+			if pf.paramName == selectorStr && constraintSatisfies(pf.constraint, constraint) {
 				return satisfied
 			}
 		}
 
-		// Check if this variable is an alias of a constrained parameter
-		// e.g., modified := original where original has a requires constraint
-		if aliasOf, isAlias := aliases[ident.Name]; isAlias {
-			for _, pf := range paramFacts {
-				if pf.paramName == aliasOf && constraintSatisfies(pf.constraint, constraint) {
-					return satisfied
+		// For simple identifiers, also check aliases
+		if ident, isIdent := arg.(*ast.Ident); isIdent {
+			if aliasOf, isAlias := aliases[ident.Name]; isAlias {
+				for _, pf := range paramFacts {
+					if pf.paramName == aliasOf && constraintSatisfies(pf.constraint, constraint) {
+						return satisfied
+					}
 				}
 			}
 		}
 	}
 
-	// Check if-branch facts: if arg is an identifier and we're inside an if-branch
-	// that provides a fact about this variable, use it.
+	// Check if-branch facts: if arg is an identifier or selector and we're inside an if-branch
+	// that provides a fact about this variable/field, use it.
 	// e.g., inside `if x != nil { ... }`, x satisfies != nil constraints
-	if ident, ok := arg.(*ast.Ident); ok {
+	// e.g., inside `if c.User != nil { ... }`, c.User satisfies != nil constraints
+	if selectorStr, ok := getSelectorString(arg); ok {
 		for _, fact := range ifBranchFacts {
-			if fact.Variable == ident.Name && constraintSatisfies(fact, constraint) {
+			if fact.Variable == selectorStr && constraintSatisfies(fact, constraint) {
 				return satisfied
 			}
 		}
@@ -1936,22 +2030,28 @@ func getConstraintVariable(constraint types.Constraint) string {
 }
 
 // findParamIndex finds the parameter index for a constraint variable.
+// Also returns the field suffix if the constraint is on a field (e.g., "c.User" returns index of "c" and ".User").
 //
 // returns: result >= -1
-func findParamIndex(variable string, paramNames []string) int {
+func findParamIndex(variable string, paramNames []string) (int, string) {
 	for j, name := range paramNames {
 		if name == variable {
-			return j
+			return j, ""
+		}
+		// Handle field selectors: c.User for param c
+		if strings.HasPrefix(variable, name+".") {
+			fieldSuffix := variable[len(name):] // ".User"
+			return j, fieldSuffix
 		}
 		// Handle len(param) constraints
 		if strings.HasPrefix(variable, "len(") && strings.HasSuffix(variable, ")") {
 			inner := variable[4 : len(variable)-1]
 			if name == inner {
-				return j
+				return j, ""
 			}
 		}
 	}
-	return -1
+	return -1, ""
 }
 
 // findContainingFunctionInFile finds which function contains a given position.
@@ -2503,6 +2603,26 @@ func getStdlibFuncPath(pass *analysis.Pass, expr ast.Expr) (pkgName, funcName st
 	return pkgName, funcName
 }
 
+// getSelectorString extracts the full selector path from an expression.
+// Returns the selector string and true if the expression is a simple identifier
+// or a selector expression (like "c" or "c.User" or "c.User.Email").
+// Returns "", false for other expression types.
+func getSelectorString(expr ast.Expr) (string, bool) {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e.Name, true
+	case *ast.SelectorExpr:
+		base, ok := getSelectorString(e.X)
+		if !ok {
+			return "", false
+		}
+		return base + "." + e.Sel.Name, true
+	case *ast.ParenExpr:
+		return getSelectorString(e.X)
+	}
+	return "", false
+}
+
 // formatExpr formats an expression as a string for diagnostic messages.
 //
 // requires: pass != nil
@@ -2513,6 +2633,8 @@ func formatExpr(pass *analysis.Pass, expr ast.Expr) string {
 		return e.Value
 	case *ast.Ident:
 		return e.Name
+	case *ast.SelectorExpr:
+		return formatExpr(pass, e.X) + "." + e.Sel.Name
 	case *ast.UnaryExpr:
 		if lit, ok := e.X.(*ast.BasicLit); ok {
 			return e.Op.String() + lit.Value

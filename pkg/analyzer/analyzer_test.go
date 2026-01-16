@@ -122,3 +122,8 @@ func TestAnalyzerStdlib(t *testing.T) {
 	testdata := analysistest.TestData()
 	analysistest.Run(t, testdata, analyzer.Analyzer, "stdlib")
 }
+
+func TestAnalyzerFieldConstraint(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "fieldconstraint")
+}
