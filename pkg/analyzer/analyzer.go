@@ -2,6 +2,7 @@
 package analyzer
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
@@ -27,17 +28,47 @@ var Analyzer = &analysis.Analyzer{
 
 // funcInfo holds parsed constraint information for a function.
 type funcInfo struct {
-	name       string
-	requires   []types.Constraint
-	returns    []types.Constraint
-	paramNames []string
-	decl       *ast.FuncDecl
+	name         string
+	requires     []types.Constraint
+	returns      []types.Constraint
+	paramNames   []string
+	receiverName string // Receiver name for methods (e.g., "c" for func (c *Config) Method())
+	decl         *ast.FuncDecl
 }
 
 // assumeInfo tracks an assumes comment and its location.
 type assumeInfo struct {
 	constraint types.Constraint
 	line       int
+}
+
+// literalAssignment tracks a variable assigned from a literal value.
+// Used for assignment tracking: when x := 5, later uses of x use value 5.
+type literalAssignment struct {
+	variable string // Variable name: "x"
+	value    int64  // Numeric value: 5, -1, 0
+	isNil    bool   // True if assigned nil
+	isNonNil bool   // True if assigned from non-nil expression (&x, new(), make())
+	line     int    // Line number of assignment
+}
+
+// returnFact tracks a fact about a variable derived from a function's return constraints.
+// Used for return propagation: when cfg := NewConfig() and NewConfig has "returns: result != nil",
+// the variable cfg gets the fact "cfg != nil".
+type returnFact struct {
+	variable           string            // Variable name: "cfg"
+	fact               types.Constraint  // The constraint as a fact about the variable
+	line               int               // Line number of assignment
+	condition          *types.Constraint // Optional condition for when this fact applies: "(when err == nil)"
+	conditionTargetVar string            // The actual variable name the condition refers to (e.g., "e" when assigned as second return)
+}
+
+// errorCheck tracks an error check pattern like `if err != nil { return }`.
+// After such a pattern, we know the error variable is nil on the success path.
+type errorCheck struct {
+	varName   string // The variable being checked (usually "err")
+	checkLine int    // Line of the `if err != nil {` statement
+	afterLine int    // Line after which varName == nil is known (after the closing brace)
 }
 
 // run executes the gobound analyzer on a package.
@@ -59,11 +90,20 @@ func run(pass *analysis.Pass) (interface{}, error) {
 	// Collect assumes from function bodies
 	funcAssumes := collectAllAssumes(pass, constraintSets, funcConstraints)
 
+	// Collect literal assignments from function bodies (for assignment tracking)
+	funcLiteralAssignments := collectAllLiteralAssignments(pass, insp, funcConstraints)
+
+	// Collect return facts from function call assignments (for return propagation)
+	funcReturnFacts := collectAllReturnFacts(pass, insp, funcConstraints)
+
+	// Collect error check patterns (for error-path awareness)
+	funcErrorChecks := collectAllErrorChecks(pass, insp, funcConstraints)
+
 	// Check call sites
-	checkAllCallSites(pass, insp, funcConstraints, funcAssumes)
+	checkAllCallSites(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks)
 
 	// Check return statements
-	checkAllReturnStmts(pass, insp, funcConstraints, funcAssumes)
+	checkAllReturnStmts(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks)
 
 	return nil, nil
 }
@@ -83,6 +123,14 @@ func buildFuncConstraintsMap(pass *analysis.Pass, insp *inspector.Inspector, con
 		info := &funcInfo{
 			name: fn.Name.Name,
 			decl: fn,
+		}
+
+		// Extract receiver name for methods (e.g., func (c *Config) Method())
+		if fn.Recv != nil && len(fn.Recv.List) > 0 {
+			recv := fn.Recv.List[0]
+			if len(recv.Names) > 0 {
+				info.receiverName = recv.Names[0].Name
+			}
 		}
 
 		// Extract parameter names
@@ -191,15 +239,305 @@ func collectAllAssumes(pass *analysis.Pass, constraintSets []*types.ConstraintSe
 	return funcAssumes
 }
 
+// collectAllLiteralAssignments collects literal assignments from all function bodies.
+// This tracks assignments like x := 5 or x = -1 to use the value for constraint checking.
+//
+// requires: pass != nil
+// requires: insp != nil
+// returns: result != nil
+func collectAllLiteralAssignments(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo) map[string][]literalAssignment {
+	result := make(map[string][]literalAssignment)
+
+	assignFilter := []ast.Node{(*ast.AssignStmt)(nil)}
+	insp.Preorder(assignFilter, func(n ast.Node) {
+		assign := n.(*ast.AssignStmt)
+
+		// Only process single assignments (x := 5, not x, y := 1, 2)
+		if len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			return
+		}
+
+		// Get the variable name
+		ident, ok := assign.Lhs[0].(*ast.Ident)
+		if !ok {
+			return
+		}
+
+		// Find which function this assignment is in
+		assignPos := pass.Fset.Position(assign.Pos())
+		funcName := findContainingFunction(pass, assignPos.Line, funcConstraints)
+		if funcName == "" {
+			return
+		}
+
+		// Try to extract a literal value from RHS
+		rhs := assign.Rhs[0]
+
+		// Check for nil
+		if rhsIdent, ok := rhs.(*ast.Ident); ok && rhsIdent.Name == "nil" {
+			result[funcName] = append(result[funcName], literalAssignment{
+				variable: ident.Name,
+				isNil:    true,
+				line:     assignPos.Line,
+			})
+			return
+		}
+
+		// Check for integer literal
+		if lit, ok := rhs.(*ast.BasicLit); ok && lit.Kind == token.INT {
+			if val, err := strconv.ParseInt(lit.Value, 0, 64); err == nil {
+				result[funcName] = append(result[funcName], literalAssignment{
+					variable: ident.Name,
+					value:    val,
+					line:     assignPos.Line,
+				})
+			}
+			return
+		}
+
+		// Check for negative integer like -5
+		if unary, ok := rhs.(*ast.UnaryExpr); ok && unary.Op == token.SUB {
+			if lit, ok := unary.X.(*ast.BasicLit); ok && lit.Kind == token.INT {
+				if val, err := strconv.ParseInt(lit.Value, 0, 64); err == nil {
+					result[funcName] = append(result[funcName], literalAssignment{
+						variable: ident.Name,
+						value:    -val,
+						line:     assignPos.Line,
+					})
+				}
+			}
+			return
+		}
+
+		// Check for non-nil expressions: &x, new(), make(), composite literals
+		if isNonNilExpr(rhs, pass.TypesInfo) {
+			result[funcName] = append(result[funcName], literalAssignment{
+				variable: ident.Name,
+				isNonNil: true,
+				line:     assignPos.Line,
+			})
+		}
+	})
+
+	return result
+}
+
+// collectAllReturnFacts collects facts from function call assignments.
+// When cfg := NewConfig() and NewConfig has "returns: result != nil",
+// the variable cfg gets the fact "cfg != nil".
+//
+// requires: pass != nil
+// requires: insp != nil
+// returns: result != nil
+func collectAllReturnFacts(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo) map[string][]returnFact {
+	result := make(map[string][]returnFact)
+
+	assignFilter := []ast.Node{(*ast.AssignStmt)(nil)}
+	insp.Preorder(assignFilter, func(n ast.Node) {
+		assign := n.(*ast.AssignStmt)
+
+		// Must have exactly one RHS that is a function call
+		if len(assign.Rhs) != 1 {
+			return
+		}
+
+		call, ok := assign.Rhs[0].(*ast.CallExpr)
+		if !ok {
+			return
+		}
+
+		// Get the function name being called
+		calledFunc := getFuncName(call.Fun)
+		if calledFunc == "" {
+			return
+		}
+
+		// Look up constraints for the called function
+		calledInfo, ok := funcConstraints[calledFunc]
+		if !ok || len(calledInfo.returns) == 0 {
+			return
+		}
+
+		// Find which function this assignment is in
+		assignPos := pass.Fset.Position(assign.Pos())
+		funcName := findContainingFunction(pass, assignPos.Line, funcConstraints)
+		if funcName == "" {
+			return
+		}
+
+		// Map return constraints to assigned variables by position
+		// For x, err := Parse(), returns[0] maps to x, returns[1] maps to err
+		for i, returnConstraint := range calledInfo.returns {
+			if i >= len(assign.Lhs) {
+				break
+			}
+
+			lhs, ok := assign.Lhs[i].(*ast.Ident)
+			if !ok || lhs.Name == "_" {
+				continue
+			}
+
+			// Create a fact about this variable based on the return constraint
+			fact := types.Constraint{
+				Variable: lhs.Name,
+				Operator: returnConstraint.Operator,
+				Value:    returnConstraint.Value,
+				Kind:     "fact", // Internal marker
+			}
+
+			rf := returnFact{
+				variable:  lhs.Name,
+				fact:      fact,
+				line:      assignPos.Line,
+				condition: returnConstraint.Condition,
+			}
+
+			// If there's a condition, map its variable to the actual assigned variable
+			// e.g., for "returns: result != nil (when err == nil)" with "cfg, e := Parse()"
+			// the condition variable "err" should map to "e"
+			if returnConstraint.Condition != nil {
+				condVar := returnConstraint.Condition.Variable
+				// Try to find which position the condition variable refers to
+				// In Go error patterns, "err" typically refers to the last return value
+				if condVar == "err" && len(assign.Lhs) >= 2 {
+					if lastLhs, ok := assign.Lhs[len(assign.Lhs)-1].(*ast.Ident); ok {
+						rf.conditionTargetVar = lastLhs.Name
+					}
+				}
+			}
+
+			result[funcName] = append(result[funcName], rf)
+		}
+	})
+
+	return result
+}
+
+// collectAllErrorChecks collects error check patterns from all function bodies.
+// Detects patterns like: if err != nil { return }
+// After such a pattern, we know the checked variable is nil on the success path.
+//
+// requires: pass != nil
+// requires: insp != nil
+// returns: result != nil
+func collectAllErrorChecks(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo) map[string][]errorCheck {
+	result := make(map[string][]errorCheck)
+
+	ifFilter := []ast.Node{(*ast.IfStmt)(nil)}
+	insp.Preorder(ifFilter, func(n ast.Node) {
+		ifStmt := n.(*ast.IfStmt)
+
+		// Check if condition is `varName != nil`
+		varName, isNilCheck := isNilCheckCondition(ifStmt.Cond)
+		if !isNilCheck {
+			return
+		}
+
+		// Check if body exits: return, continue, break, panic
+		if !hasExitStatement(ifStmt.Body) {
+			return
+		}
+
+		// Find which function this if statement is in
+		ifPos := pass.Fset.Position(ifStmt.Pos())
+		funcName := findContainingFunction(pass, ifPos.Line, funcConstraints)
+		if funcName == "" {
+			return
+		}
+
+		// This is a valid error check pattern!
+		// The line after the if block is where we know varName == nil
+		checkLine := ifPos.Line
+		afterLine := pass.Fset.Position(ifStmt.End()).Line
+
+		result[funcName] = append(result[funcName], errorCheck{
+			varName:   varName,
+			checkLine: checkLine,
+			afterLine: afterLine,
+		})
+	})
+
+	return result
+}
+
+// isNilCheckCondition checks if an expression is `varName != nil`.
+// Returns the variable name and true if it matches the pattern.
+func isNilCheckCondition(cond ast.Expr) (string, bool) {
+	binExpr, ok := cond.(*ast.BinaryExpr)
+	if !ok {
+		return "", false
+	}
+
+	// Must be != operator
+	if binExpr.Op != token.NEQ {
+		return "", false
+	}
+
+	// One side must be an identifier, the other must be nil
+	var varName string
+
+	// Check if X is identifier and Y is nil
+	if ident, ok := binExpr.X.(*ast.Ident); ok {
+		if nilIdent, ok := binExpr.Y.(*ast.Ident); ok && nilIdent.Name == "nil" {
+			varName = ident.Name
+		}
+	}
+
+	// Check if Y is identifier and X is nil
+	if varName == "" {
+		if ident, ok := binExpr.Y.(*ast.Ident); ok {
+			if nilIdent, ok := binExpr.X.(*ast.Ident); ok && nilIdent.Name == "nil" {
+				varName = ident.Name
+			}
+		}
+	}
+
+	if varName == "" {
+		return "", false
+	}
+
+	return varName, true
+}
+
+// hasExitStatement checks if a block body ends with an exit statement.
+// Returns true for return, continue, break, or panic.
+func hasExitStatement(body *ast.BlockStmt) bool {
+	if body == nil || len(body.List) == 0 {
+		return false
+	}
+
+	// Check the last statement
+	lastStmt := body.List[len(body.List)-1]
+
+	switch stmt := lastStmt.(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.BranchStmt:
+		switch stmt.Tok {
+		case token.CONTINUE, token.BREAK:
+			return true
+		}
+	case *ast.ExprStmt:
+		// Check for panic(...)
+		if call, ok := stmt.X.(*ast.CallExpr); ok {
+			if ident, ok := call.Fun.(*ast.Ident); ok && ident.Name == "panic" {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 // checkAllCallSites checks all function call sites for constraint violations.
 //
 // requires: pass != nil
 // requires: insp != nil
-func checkAllCallSites(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo) {
+func checkAllCallSites(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck) {
 	callFilter := []ast.Node{(*ast.CallExpr)(nil)}
 	insp.Preorder(callFilter, func(n ast.Node) {
 		call := n.(*ast.CallExpr)
-		checkCallSite(pass, call, funcConstraints, funcAssumes)
+		checkCallSite(pass, call, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks)
 	})
 }
 
@@ -207,11 +545,11 @@ func checkAllCallSites(pass *analysis.Pass, insp *inspector.Inspector, funcConst
 //
 // requires: pass != nil
 // requires: insp != nil
-func checkAllReturnStmts(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo) {
+func checkAllReturnStmts(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck) {
 	returnFilter := []ast.Node{(*ast.ReturnStmt)(nil)}
 	insp.Preorder(returnFilter, func(n ast.Node) {
 		ret := n.(*ast.ReturnStmt)
-		checkReturnStmt(pass, ret, funcConstraints, funcAssumes)
+		checkReturnStmt(pass, ret, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks)
 	})
 }
 
@@ -219,7 +557,7 @@ func checkAllReturnStmts(pass *analysis.Pass, insp *inspector.Inspector, funcCon
 //
 // requires: pass != nil
 // requires: call != nil
-func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo) {
+func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck) {
 	// Get the function name being called
 	funcName := getFuncName(call.Fun)
 	if funcName == "" {
@@ -239,27 +577,360 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 	// Get assumes that are before this call line
 	activeAssumes := getActiveAssumes(funcAssumes, callerFunc, callPos.Line)
 
+	// Get literal assignments that are before this call line
+	activeLiterals := getActiveLiteralAssignments(funcLiteralAssignments, callerFunc, callPos.Line)
+
+	// Get error checks that completed before this call line
+	activeErrorChecks := getActiveErrorChecks(funcErrorChecks, callerFunc, callPos.Line)
+
+	// Get return facts that apply before this call line, considering error checks for conditions
+	activeReturnFacts := getActiveReturnFacts(funcReturnFacts, callerFunc, callPos.Line, activeErrorChecks)
+
+	// Build call expression string for error messages
+	callExprStr := formatCallExpr(pass, funcName, call.Args)
+
 	// Check each requires constraint
 	for _, constraint := range info.requires {
 		// Find which parameter this constraint is for
-		paramIdx := findParamIndex(constraint.Variable, info.paramNames)
+		// For compound constraints, get variable from the first child
+		constraintVar := getConstraintVariable(constraint)
+
+		// Check if this constraint is for the receiver (method call)
+		if info.receiverName != "" && constraintVar == info.receiverName {
+			// This is a receiver constraint - check the receiver expression
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+				receiverExpr := sel.X
+				result := checkArgAgainstConstraintWithContext(pass, receiverExpr, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints)
+
+				// Build a method call expression string: receiver.Method()
+				methodCallStr := formatExpr(pass, receiverExpr) + "." + funcName + "()"
+
+				switch result {
+				case violated:
+					pass.Reportf(call.Pos(), "constraint violated: %s in call %s",
+						constraint.Raw, methodCallStr)
+				case unknown:
+					// For "cannot prove" warnings, suggest adding an assumes comment
+					lineStart := getLineStart(pass, call.Pos())
+					pass.Report(analysis.Diagnostic{
+						Pos:     call.Pos(),
+						Message: fmt.Sprintf("cannot prove constraint: %s in call %s", constraint.Raw, methodCallStr),
+						SuggestedFixes: []analysis.SuggestedFix{{
+							Message: fmt.Sprintf("add assumes: %s", constraint.Raw),
+							TextEdits: []analysis.TextEdit{{
+								Pos:     lineStart,
+								End:     lineStart,
+								NewText: []byte(fmt.Sprintf("\t// assumes: %s\n", constraint.Raw)),
+							}},
+						}},
+					})
+				}
+			}
+			continue
+		}
+
+		// Check parameter constraints
+		paramIdx := findParamIndex(constraintVar, info.paramNames)
 
 		if paramIdx < 0 || paramIdx >= len(call.Args) {
 			continue
 		}
 
 		arg := call.Args[paramIdx]
-		result := checkArgAgainstConstraint(pass, arg, constraint, activeAssumes)
+		result := checkArgAgainstConstraintWithContext(pass, arg, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints)
 
 		switch result {
 		case violated:
-			pass.Reportf(call.Pos(), "constraint violated: %s (argument is %s)",
-				constraint.Raw, formatExpr(pass, arg))
+			pass.Reportf(call.Pos(), "constraint violated: %s in call %s",
+				constraint.Raw, callExprStr)
 		case unknown:
-			pass.Reportf(call.Pos(), "cannot prove constraint: %s",
-				constraint.Raw)
+			// For "cannot prove" warnings, suggest adding an assumes comment
+			lineStart := getLineStart(pass, call.Pos())
+			pass.Report(analysis.Diagnostic{
+				Pos:     call.Pos(),
+				Message: fmt.Sprintf("cannot prove constraint: %s in call %s", constraint.Raw, callExprStr),
+				SuggestedFixes: []analysis.SuggestedFix{{
+					Message: fmt.Sprintf("add assumes: %s", constraint.Raw),
+					TextEdits: []analysis.TextEdit{{
+						Pos:     lineStart,
+						End:     lineStart,
+						NewText: []byte(fmt.Sprintf("\t// assumes: %s\n", constraint.Raw)),
+					}},
+				}},
+			})
 		}
 	}
+}
+
+// getActiveLiteralAssignments returns literal assignments that are before a given line in a function.
+// Uses the latest assignment for each variable (handles reassignments).
+//
+// returns: result != nil
+func getActiveLiteralAssignments(funcLiteralAssignments map[string][]literalAssignment, funcName string, line int) map[string]literalAssignment {
+	result := make(map[string]literalAssignment)
+	if funcName == "" {
+		return result
+	}
+
+	for _, la := range funcLiteralAssignments[funcName] {
+		if la.line < line {
+			// Always use the latest assignment for each variable
+			result[la.variable] = la
+		}
+	}
+	return result
+}
+
+// getActiveErrorChecks returns error checks that completed before a given line in a function.
+// A check is "completed" when afterLine < targetLine, meaning we're past the if block.
+//
+// returns: result != nil
+func getActiveErrorChecks(funcErrorChecks map[string][]errorCheck, funcName string, line int) []errorCheck {
+	var result []errorCheck
+	if funcName == "" {
+		return result
+	}
+
+	for _, ec := range funcErrorChecks[funcName] {
+		// The error check is active if we're past the closing brace of the if block
+		if ec.afterLine < line {
+			result = append(result, ec)
+		}
+	}
+	return result
+}
+
+// getActiveReturnFacts returns return facts that apply before a given line.
+// For conditional facts, evaluates whether the condition is satisfied based on error checks.
+//
+// returns: result != nil
+func getActiveReturnFacts(funcReturnFacts map[string][]returnFact, funcName string, line int, errorChecks []errorCheck) []types.Constraint {
+	var result []types.Constraint
+	if funcName == "" {
+		return result
+	}
+
+	// Build a set of variables known to be nil (from error checks)
+	knownNilVars := make(map[string]bool)
+	for _, ec := range errorChecks {
+		knownNilVars[ec.varName] = true
+	}
+
+	for _, rf := range funcReturnFacts[funcName] {
+		if rf.line >= line {
+			continue // Assignment is after the target line
+		}
+
+		// Check if this fact has a condition
+		if rf.condition != nil {
+			// For condition "err == nil", check if we know the target var is nil
+			if rf.condition.Operator == "==" && rf.condition.Value == "nil" {
+				// The condition variable might be mapped to a different actual variable name
+				targetVar := rf.conditionTargetVar
+				if targetVar == "" {
+					// Fall back to the condition variable name itself
+					targetVar = rf.condition.Variable
+				}
+
+				// Check if we know this variable is nil (from an error check)
+				if !knownNilVars[targetVar] {
+					// Condition not satisfied, skip this fact
+					continue
+				}
+			}
+		}
+
+		result = append(result, rf.fact)
+	}
+
+	return result
+}
+
+// checkArgAgainstConstraintWithContext extends checkArgAgainstConstraint with additional context.
+// It considers literal assignments, return facts, error check facts, and function return constraints.
+func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, constraint types.Constraint, assumes []types.Constraint, literals map[string]literalAssignment, returnFacts []types.Constraint, funcConstraints map[string]*funcInfo) checkResult {
+	// Handle compound constraints with && (AND)
+	if constraint.Logic == "&&" {
+		for _, child := range constraint.Children {
+			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints)
+			if result == violated {
+				return violated // If any child fails, overall fails
+			}
+			if result == unknown {
+				return unknown // If any child is unknown, overall is unknown
+			}
+		}
+		return satisfied // All children satisfied
+	}
+
+	// Handle compound constraints with || (OR)
+	if constraint.Logic == "||" {
+		hasUnknown := false
+		for _, child := range constraint.Children {
+			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints)
+			if result == satisfied {
+				return satisfied // If any child passes, overall passes
+			}
+			if result == unknown {
+				hasUnknown = true
+			}
+		}
+		if hasUnknown {
+			return unknown // Some children unknown, can't prove violation
+		}
+		return violated // All children violated
+	}
+
+	// First check if any assumes directly matches this constraint
+	for _, assume := range assumes {
+		if assumeSatisfiesConstraint(assume, constraint, arg) {
+			return satisfied
+		}
+	}
+
+	// Check return facts (e.g., cfg from NewConfig() with returns: result != nil)
+	for _, fact := range returnFacts {
+		if assumeSatisfiesConstraint(fact, constraint, arg) {
+			return satisfied
+		}
+	}
+
+	// Handle len() constraints - check if constraint.Variable is like len(param)
+	if strings.HasPrefix(constraint.Variable, "len(") && strings.HasSuffix(constraint.Variable, ")") {
+		// Get the literal length of the argument
+		if litLen, ok := getLiteralLength(arg); ok {
+			// Parse the constraint value and compare
+			constraintVal, valOk := parseConstraintValue(constraint.Value)
+			if valOk {
+				return compareValues(int64(litLen), constraint.Operator, constraintVal)
+			}
+		}
+		// Could not determine length of argument - fall through to unknown
+	}
+
+	// Check literal assignments
+	if ident, ok := arg.(*ast.Ident); ok {
+		if la, exists := literals[ident.Name]; exists {
+			// Check nil constraint
+			if constraint.Value == "nil" {
+				if la.isNil {
+					if constraint.Operator == "==" {
+						return satisfied
+					}
+					return violated
+				}
+				// Check if assigned from non-nil expression (&x, new(), make())
+				if la.isNonNil {
+					if constraint.Operator == "!=" {
+						return satisfied
+					}
+					return violated
+				}
+				// Non-nil literal (numeric or string)
+				if constraint.Operator == "!=" {
+					return satisfied
+				}
+				return violated
+			}
+			// Check numeric constraint
+			constraintVal, ok := parseConstraintValue(constraint.Value)
+			if ok {
+				return compareValues(la.value, constraint.Operator, constraintVal)
+			}
+		}
+	}
+
+	// Check for non-nil constraint satisfaction via built-in non-nil expressions
+	if constraint.Value == "nil" && constraint.Operator == "!=" {
+		if isNonNilExpr(arg, pass.TypesInfo) {
+			return satisfied
+		}
+	}
+
+	// Try to evaluate the expression using type info (handles constants, const expressions)
+	if result := checkExprUsingTypeInfo(pass, arg, constraint); result != unknown {
+		return result
+	}
+
+	// Fallback: Check if arg is a literal we can evaluate directly
+	switch e := arg.(type) {
+	case *ast.BasicLit:
+		return checkLiteralConstraint(e, constraint)
+	case *ast.Ident:
+		if e.Name == "nil" {
+			return checkNilConstraint(constraint)
+		}
+		// Unknown variable
+		return unknown
+	case *ast.UnaryExpr:
+		// Handle negative numbers like -1
+		if e.Op.String() == "-" {
+			if lit, ok := e.X.(*ast.BasicLit); ok {
+				return checkNegativeLiteralConstraint(lit, constraint)
+			}
+		}
+		// &x is non-nil (also handled by isNonNilExpr, but kept for clarity)
+		if e.Op.String() == "&" && constraint.Value == "nil" && constraint.Operator == "!=" {
+			return satisfied
+		}
+	case *ast.CompositeLit:
+		// Composite literals like &Foo{} are non-nil (also handled by isNonNilExpr)
+		if constraint.Value == "nil" && constraint.Operator == "!=" {
+			return satisfied
+		}
+	case *ast.CallExpr:
+		// Check if the called function has return constraints that satisfy the requirement
+		// e.g., UseConfig(NewConfig()) where NewConfig has "returns: result != nil"
+		if funcConstraints != nil {
+			calledFuncName := getFuncName(e.Fun)
+			if calledFuncName != "" {
+				if calledInfo, ok := funcConstraints[calledFuncName]; ok {
+					// Check if any return constraint (position 0) satisfies our requirement
+					for _, returnConstraint := range calledInfo.returns {
+						// For now, only check the first return value (position 0)
+						// which is what would be passed as an argument
+						if returnConstraint.Condition != nil {
+							// Skip conditional constraints - we can't evaluate them without assignment
+							continue
+						}
+						// Check if this return constraint matches what we need
+						if constraintSatisfies(returnConstraint, constraint) {
+							return satisfied
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Can't prove either way for non-literals
+	return unknown
+}
+
+// constraintSatisfies checks if a return constraint satisfies a requires constraint.
+// For example, "returns: result != nil" satisfies "requires: x != nil".
+func constraintSatisfies(returnConstraint, requiresConstraint types.Constraint) bool {
+	// Simple matching: same operator and value
+	if returnConstraint.Operator == requiresConstraint.Operator &&
+		returnConstraint.Value == requiresConstraint.Value {
+		return true
+	}
+
+	// Could add more sophisticated implication checking here
+	// e.g., x > 5 implies x > 0
+
+	return false
+}
+
+// getConstraintVariable extracts the variable name from a constraint.
+// For compound constraints (&&, ||), it returns the variable from the first child.
+// This assumes all children in a compound constraint refer to the same parameter.
+func getConstraintVariable(constraint types.Constraint) string {
+	// For compound constraints, get variable from first child
+	if constraint.Logic != "" && len(constraint.Children) > 0 {
+		return getConstraintVariable(constraint.Children[0])
+	}
+	return constraint.Variable
 }
 
 // findParamIndex finds the parameter index for a constraint variable.
@@ -317,7 +988,7 @@ func getActiveAssumes(funcAssumes map[string][]assumeInfo, funcName string, line
 //
 // requires: pass != nil
 // requires: ret != nil
-func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo) {
+func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck) {
 	if len(ret.Results) == 0 {
 		return
 	}
@@ -338,20 +1009,41 @@ func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints m
 	// Get assumes that are before this return
 	activeAssumes := getActiveAssumes(funcAssumes, containingName, retPos.Line)
 
+	// Get literal assignments that are before this return
+	activeLiterals := getActiveLiteralAssignments(funcLiteralAssignments, containingName, retPos.Line)
+
+	// Get error checks that completed before this return
+	activeErrorChecks := getActiveErrorChecks(funcErrorChecks, containingName, retPos.Line)
+
+	// Get return facts that apply before this return
+	activeReturnFacts := getActiveReturnFacts(funcReturnFacts, containingName, retPos.Line, activeErrorChecks)
+
 	// Check return values against constraints
 	for _, constraint := range containingInfo.returns {
 		// For simplicity, check the first return value against constraints with variable "result"
 		// or any constraint (for single-value returns)
 		for i, result := range ret.Results {
 			if constraint.Variable == "result" || i == 0 {
-				checkResult := checkArgAgainstConstraint(pass, result, constraint, activeAssumes)
+				checkResult := checkArgAgainstConstraintWithContext(pass, result, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints)
 				switch checkResult {
 				case violated:
 					pass.Reportf(ret.Pos(), "return violates constraint: %s (returning %s)",
 						constraint.Raw, formatExpr(pass, result))
 				case unknown:
-					pass.Reportf(ret.Pos(), "cannot prove return constraint: %s",
-						constraint.Raw)
+					// For "cannot prove" warnings, suggest adding an assumes comment
+					lineStart := getLineStart(pass, ret.Pos())
+					pass.Report(analysis.Diagnostic{
+						Pos:     ret.Pos(),
+						Message: fmt.Sprintf("cannot prove return constraint: %s", constraint.Raw),
+						SuggestedFixes: []analysis.SuggestedFix{{
+							Message: fmt.Sprintf("add assumes: %s", constraint.Raw),
+							TextEdits: []analysis.TextEdit{{
+								Pos:     lineStart,
+								End:     lineStart,
+								NewText: []byte(fmt.Sprintf("\t// assumes: %s\n", constraint.Raw)),
+							}},
+						}},
+					})
 				}
 				break // Only check first matching return value
 			}
@@ -369,10 +1061,43 @@ const (
 
 // checkArgAgainstConstraint checks if an argument satisfies a constraint.
 // Uses pass.TypesInfo to evaluate constant expressions and resolve named constants.
+// Handles compound constraints (&&, ||) by recursively evaluating children.
 //
 // requires: pass != nil
 // requires: arg != nil
 func checkArgAgainstConstraint(pass *analysis.Pass, arg ast.Expr, constraint types.Constraint, assumes []types.Constraint) checkResult {
+	// Handle compound constraints with && (AND)
+	if constraint.Logic == "&&" {
+		for _, child := range constraint.Children {
+			result := checkArgAgainstConstraint(pass, arg, child, assumes)
+			if result == violated {
+				return violated // If any child fails, overall fails
+			}
+			if result == unknown {
+				return unknown // If any child is unknown, overall is unknown
+			}
+		}
+		return satisfied // All children satisfied
+	}
+
+	// Handle compound constraints with || (OR)
+	if constraint.Logic == "||" {
+		hasUnknown := false
+		for _, child := range constraint.Children {
+			result := checkArgAgainstConstraint(pass, arg, child, assumes)
+			if result == satisfied {
+				return satisfied // If any child passes, overall passes
+			}
+			if result == unknown {
+				hasUnknown = true
+			}
+		}
+		if hasUnknown {
+			return unknown // Some children unknown, can't prove violation
+		}
+		return violated // All children violated
+	}
+
 	// First check if any assumes directly matches this constraint
 	for _, assume := range assumes {
 		if assumeSatisfiesConstraint(assume, constraint, arg) {
@@ -610,6 +1335,56 @@ func checkNilConstraint(constraint types.Constraint) checkResult {
 	return unknown
 }
 
+// getLiteralLength returns the length of a literal expression.
+// Supports:
+//   - Slice literals: []int{1,2,3} -> 3
+//   - Array literals: [3]int{1,2,3} -> 3
+//   - String literals: "hello" -> 5
+//   - Empty literals: []int{} -> 0, "" -> 0
+//
+// Returns the length and true if the expression has a determinable length,
+// otherwise returns 0 and false.
+func getLiteralLength(expr ast.Expr) (int, bool) {
+	switch e := expr.(type) {
+	case *ast.CompositeLit:
+		// Slice and array literals: []int{1,2,3} or [3]int{1,2,3}
+		// The length is the number of elements in the literal
+		return len(e.Elts), true
+
+	case *ast.BasicLit:
+		// String literals: "hello"
+		if e.Kind == token.STRING {
+			// Remove quotes and get string length
+			// Handle both "" and `` strings
+			s := e.Value
+			if len(s) >= 2 {
+				if s[0] == '"' {
+					// Interpret escape sequences
+					unquoted, err := strconv.Unquote(s)
+					if err == nil {
+						return len(unquoted), true
+					}
+				} else if s[0] == '`' {
+					// Raw string literal - just remove backticks
+					return len(s) - 2, true
+				}
+			}
+		}
+
+	case *ast.CallExpr:
+		// Type conversions like []byte("hello") or []rune("test")
+		// Check if this is a type conversion to a slice type
+		if _, ok := e.Fun.(*ast.ArrayType); ok {
+			// []byte("hello") - the argument determines length
+			if len(e.Args) == 1 {
+				return getLiteralLength(e.Args[0])
+			}
+		}
+	}
+
+	return 0, false
+}
+
 // parseLiteralValue parses a Go literal string to an int64.
 func parseLiteralValue(s string, kind token.Token) (int64, bool) {
 	switch kind {
@@ -706,6 +1481,19 @@ func formatExpr(pass *analysis.Pass, expr ast.Expr) string {
 	return "?"
 }
 
+// formatCallExpr formats a function call expression as "FuncName(arg1, arg2, ...)".
+// This is used in error messages to provide context about the call site.
+//
+// requires: pass != nil
+// requires: funcName != ""
+func formatCallExpr(pass *analysis.Pass, funcName string, args []ast.Expr) string {
+	var argStrs []string
+	for _, arg := range args {
+		argStrs = append(argStrs, formatExpr(pass, arg))
+	}
+	return funcName + "(" + strings.Join(argStrs, ", ") + ")"
+}
+
 // isNonNilExpr determines if an expression is guaranteed to be non-nil.
 // This recognizes built-in Go expressions that always produce non-nil values:
 // - make(T, ...) calls for slices, maps, and channels
@@ -720,6 +1508,10 @@ func formatExpr(pass *analysis.Pass, expr ast.Expr) string {
 // requires: expr != nil
 func isNonNilExpr(expr ast.Expr, info *gotypes.Info) bool {
 	switch e := expr.(type) {
+	case *ast.ParenExpr:
+		// Unwrap parenthesized expressions: (&Config{}) -> &Config{}
+		return isNonNilExpr(e.X, info)
+
 	case *ast.UnaryExpr:
 		// &x is always non-nil (address of anything)
 		if e.Op == token.AND {
@@ -802,4 +1594,14 @@ func isStringType(t gotypes.Type) bool {
 func isSliceType(t gotypes.Type) bool {
 	_, ok := t.Underlying().(*gotypes.Slice)
 	return ok
+}
+
+// getLineStart returns the position of the start of the line containing pos.
+// This is used to insert suggested fixes (like assumes comments) at the beginning of a line.
+//
+// requires: pass != nil
+func getLineStart(pass *analysis.Pass, pos token.Pos) token.Pos {
+	file := pass.Fset.File(pos)
+	line := file.Line(pos)
+	return file.LineStart(line)
 }

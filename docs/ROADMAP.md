@@ -8,7 +8,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 |------|-------------|--------|
 | 1.1 | Track Built-in Non-Nil Expressions | ✅ Done |
 | 1.2 | Propagate Return Constraints to Callers | ✅ Done |
-| 1.3 | Parse Conditional Return Constraints | 🔄 Partial |
+| 1.3 | Parse Conditional Return Constraints | ✅ Done |
 | 1.4 | Error-Path Awareness | ✅ Done |
 | 1.5 | String Literal Non-Empty Recognition | ✅ Done |
 | 2.1 | Assignment Tracking | ✅ Done |
@@ -24,7 +24,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 4.3 | Auto-Fix Suggestions | ✅ Done |
 | 4.4 | IDE Integration (via go/analysis) | ✅ Done |
 
-**Completed: 10/17 tasks (59%)**
+**Completed: 11/17 tasks (65%)**
 
 ---
 
@@ -39,12 +39,14 @@ This document contains the complete roadmap for gobound improvements discovered 
 - JSON and text output formats
 - Exit codes: 0 (clean), 1 (warnings), 2 (errors)
 
-**What v1 cannot do:**
-- Track values through assignments (`x := 5; f(x)`)
-- Recognize built-in non-nil expressions (`[]byte()`, `make()`, `&{}`)
-- Propagate return constraints to callers
-- Understand error-handling patterns
-- Parse conditional returns (`returns: x != nil (when err == nil)`)
+**What v2 (analyzer) now supports:**
+- ✅ Track values through assignments (`x := 5; f(x)`)
+- ✅ Recognize built-in non-nil expressions (`[]byte()`, `make()`, `&{}`, `new()`)
+- ✅ Propagate return constraints to callers
+- ✅ Understand error-handling patterns (`if err != nil { return }`)
+- ✅ Parse conditional returns (`returns: x != nil (when err == nil)`)
+- ✅ Compound constraints (`x > 0 && x < 100`)
+- ✅ Uses TypesInfo for accurate constant evaluation
 
 **Self-dogfooding results:**
 - 81 warnings when checking gobound's own code
@@ -194,7 +196,7 @@ type FuncConstraints struct {
 
 ---
 
-### Task 1.3: Parse Conditional Return Constraints
+### Task 1.3: Parse Conditional Return Constraints ✅ DONE
 
 **Context:**
 Go functions often return `(result, error)` where result is only valid when error is nil. The syntax `returns: x != nil (when err == nil)` should express this.
@@ -749,19 +751,19 @@ When implementing tasks:
 - `pkg/parser/expr.go` - Parses constraint expressions
 - `pkg/parser/directives.go` - Parses gobound: directives
 
-**Solver:**
-- `pkg/solver/solver.go` - Main entry point
-- `pkg/solver/calls.go` - Checks function call sites
-- `pkg/solver/assumes.go` - Handles assumes and context
-- `pkg/solver/literal.go` - Literal value checking
-- `pkg/solver/fact.go` - Fact/context representation
-- `pkg/solver/returns.go` - Return statement checking
+**Analyzer (Primary Implementation):**
+- `pkg/analyzer/analyzer.go` - go/analysis-based constraint verification
+  - Assignment tracking
+  - Return constraint propagation
+  - Error-path awareness
+  - Conditional returns
+  - Compound constraints (&&, ||)
+  - Non-nil expression recognition
+  - Uses `pass.TypesInfo` for constant evaluation
 
 **Report:**
 - `pkg/report/text.go` - Human-readable output
 - `pkg/report/json.go` - JSON output
 
 **CLI:**
-- `cmd/gobound/main.go` - Entry point
-- `cmd/gobound/check.go` - Check command
-- `cmd/gobound/files.go` - File expansion
+- `cmd/gobound/main.go` - Entry point (uses singlechecker.Main)

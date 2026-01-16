@@ -37,3 +37,63 @@ func TestAnalyzerNonNil(t *testing.T) {
 	testdata := analysistest.TestData()
 	analysistest.Run(t, testdata, analyzer.Analyzer, "nonnil")
 }
+
+func TestAnalyzerAssignments(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "assignments")
+}
+
+func TestAnalyzerReturnPropagation(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "returnprop")
+}
+
+func TestAnalyzerCompound(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "compound")
+}
+
+func TestAnalyzerErrorPath(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "errorpath")
+}
+
+func TestAnalyzerLenConstraints(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "lencheck")
+}
+
+func TestAnalyzerReceiver(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "receiver")
+}
+
+func TestAnalyzerSuggestedFix(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.RunWithSuggestedFixes(t, testdata, analyzer.Analyzer, "suggestedfix")
+}
+
+func TestAnalyzerCrossFile(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "crossfile")
+}
+
+func TestAnalyzerMultiReturn(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "multireturn")
+}
+
+func TestAnalyzerExpressions(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "expressions")
+}
+
+func TestAnalyzerAdvanced(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "advanced")
+}
+
+func TestAnalyzerEdgeCases(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "edgecases")
+}

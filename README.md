@@ -170,14 +170,45 @@ See [docs/ide-integration.md](docs/ide-integration.md) for detailed setup instru
 - Emacs with lsp-mode
 - CI/CD pipelines (GitHub Actions, GitLab CI)
 
+## More Examples
+
+See [docs/EXAMPLES.md](docs/EXAMPLES.md) for comprehensive examples including:
+- Non-nil expression recognition
+- Return constraint propagation
+- Error handling patterns
+- Assignment tracking
+- Compound constraints
+- Method receiver constraints
+- len() constraints
+
+Run the example files:
+```bash
+gobound ./examples/basic/...
+gobound ./examples/advanced/...
+```
+
 ## Roadmap
 
-- **Phase 1** (Complete): Basic constraint checking with literals and annotations
-- **Phase 2** (Complete): go/analysis framework integration with `go vet` support
-- **Phase 3**: Control flow analysis (if-statements, early returns)
-- **Phase 4**: Expression tracking through assignments
-- **Phase 5**: Full dataflow analysis
-- **Phase 6**: LSP server for real-time IDE integration
+See [docs/ROADMAP.md](docs/ROADMAP.md) for detailed implementation status.
+
+**Current Status (v1.0):**
+- ✅ Basic constraint checking (requires, returns, assumes)
+- ✅ Literal value verification
+- ✅ Assignment tracking
+- ✅ Non-nil expression recognition
+- ✅ Return constraint propagation
+- ✅ Error-path awareness
+- ✅ Compound constraints (&&, ||)
+- ✅ Method receiver constraints
+- ✅ len() constraint verification
+- ✅ Auto-fix suggestions
+- ✅ IDE integration via go/analysis
+
+**Planned for v2.0:**
+- Map existence checks (`v, ok := m[k]`)
+- Type assertion tracking
+- Standard library knowledge
+- Cross-package constraints
 
 ## License
 
