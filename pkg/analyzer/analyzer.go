@@ -88,6 +88,22 @@ type ifBranchFact struct {
 	endPos     token.Pos        // End of the range where fact holds
 }
 
+// typeAssertInfo tracks information about a type assertion assignment.
+// Used for tracking patterns like: v, ok := x.(Type)
+type typeAssertInfo struct {
+	valueVar             string // The variable receiving the asserted value: "v"
+	okVar                string // The variable receiving the ok boolean: "ok"
+	isPointerOrInterface bool   // Whether the asserted type is a pointer or interface
+}
+
+// mapLookupInfo tracks information about a map lookup assignment.
+// Used for tracking patterns like: v, ok := m[k]
+type mapLookupInfo struct {
+	valueVar             string // The variable receiving the map value: "v"
+	okVar                string // The variable receiving the ok boolean: "ok"
+	isPointerOrInterface bool   // Whether the map value type is a pointer or interface
+}
+
 // run executes the gobound analyzer on a package.
 //
 // requires: pass != nil
@@ -612,12 +628,20 @@ func negateOperator(op string) string {
 // collectAllIfBranchFacts collects facts from if-statement conditions.
 // Inside `if x != nil { ... }`, the fact x != nil holds.
 // After `if x == nil { return }`, the fact x != nil holds for the rest of the function.
+// Inside `if v, ok := x.(Type); ok { }`, v is known non-nil for pointer/interface types.
+// Inside `if v, ok := m[k]; ok { }`, v is known non-nil for pointer/interface types.
 //
 // requires: pass != nil
 // requires: insp != nil
 // returns: result != nil
 func collectAllIfBranchFacts(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo) map[string][]ifBranchFact {
 	result := make(map[string][]ifBranchFact)
+
+	// Track type assertion assignments for the pattern: v, ok := x.(Type); if ok { }
+	typeAssertAssignments := make(map[string]typeAssertInfo)
+
+	// Track map lookup assignments for the pattern: v, ok := m[k]; if ok { }
+	mapLookupAssignments := make(map[string]mapLookupInfo)
 
 	funcFilter := []ast.Node{(*ast.FuncDecl)(nil)}
 	insp.Preorder(funcFilter, func(n ast.Node) {
@@ -627,11 +651,123 @@ func collectAllIfBranchFacts(pass *analysis.Pass, insp *inspector.Inspector, fun
 		}
 		funcName := fn.Name.Name
 
-		// Walk function body looking for if statements
+		// Clear type assertion tracking for each function
+		for k := range typeAssertAssignments {
+			delete(typeAssertAssignments, k)
+		}
+
+		// Clear map lookup tracking for each function
+		for k := range mapLookupAssignments {
+			delete(mapLookupAssignments, k)
+		}
+
+		// Walk function body looking for if statements, type assertion assignments, and map lookups
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			// Track type assertion assignments: v, ok := x.(Type)
+			// Also track map lookup assignments: v, ok := m[k]
+			if assign, isAssign := node.(*ast.AssignStmt); isAssign {
+				if info, ok := extractTypeAssertInfo(assign, pass); ok {
+					typeAssertAssignments[info.okVar] = info
+				}
+				if info, ok := extractMapLookupInfo(assign, pass); ok {
+					mapLookupAssignments[info.okVar] = info
+				}
+				return true
+			}
+
 			ifStmt, isIf := node.(*ast.IfStmt)
 			if !isIf {
 				return true
+			}
+
+			// Check for type assertion pattern in if-init: if v, ok := x.(Type); ok { }
+			if ifStmt.Init != nil {
+				if assign, isAssign := ifStmt.Init.(*ast.AssignStmt); isAssign {
+					if info, isTypeAssert := extractTypeAssertInfo(assign, pass); isTypeAssert {
+						// Check if condition is just checking the ok variable
+						if isOkCheck(ifStmt.Cond, info.okVar) {
+							// Add fact for the asserted value if it's a pointer or interface type
+							if info.isPointerOrInterface {
+								constraint := types.Constraint{
+									Variable: info.valueVar,
+									Operator: "!=",
+									Value:    "nil",
+									Raw:      info.valueVar + " != nil",
+								}
+								result[funcName] = append(result[funcName], ifBranchFact{
+									varName:    info.valueVar,
+									constraint: constraint,
+									startPos:   ifStmt.Body.Lbrace,
+									endPos:     ifStmt.Body.Rbrace,
+								})
+							}
+							// Continue to also process any other condition facts
+						}
+					}
+
+					// Check for map lookup pattern in if-init: if v, ok := m[k]; ok { }
+					if info, isMapLookup := extractMapLookupInfo(assign, pass); isMapLookup {
+						// Check if condition is just checking the ok variable
+						if isOkCheck(ifStmt.Cond, info.okVar) {
+							// Add fact for the map value if it's a pointer or interface type
+							if info.isPointerOrInterface {
+								constraint := types.Constraint{
+									Variable: info.valueVar,
+									Operator: "!=",
+									Value:    "nil",
+									Raw:      info.valueVar + " != nil",
+								}
+								result[funcName] = append(result[funcName], ifBranchFact{
+									varName:    info.valueVar,
+									constraint: constraint,
+									startPos:   ifStmt.Body.Lbrace,
+									endPos:     ifStmt.Body.Rbrace,
+								})
+							}
+							// Continue to also process any other condition facts
+						}
+					}
+				}
+			}
+
+			// Check for type assertion pattern: v, ok := x.(Type); if ok { }
+			if okIdent, isIdentCond := ifStmt.Cond.(*ast.Ident); isIdentCond {
+				if info, exists := typeAssertAssignments[okIdent.Name]; exists {
+					// Add fact for the asserted value if it's a pointer or interface type
+					if info.isPointerOrInterface {
+						constraint := types.Constraint{
+							Variable: info.valueVar,
+							Operator: "!=",
+							Value:    "nil",
+							Raw:      info.valueVar + " != nil",
+						}
+						result[funcName] = append(result[funcName], ifBranchFact{
+							varName:    info.valueVar,
+							constraint: constraint,
+							startPos:   ifStmt.Body.Lbrace,
+							endPos:     ifStmt.Body.Rbrace,
+						})
+					}
+				}
+
+				// Check for map lookup pattern: v, ok := m[k]; if ok { }
+				if info, exists := mapLookupAssignments[okIdent.Name]; exists {
+					// Add fact for the map value if it's a pointer or interface type
+					if info.isPointerOrInterface {
+						constraint := types.Constraint{
+							Variable: info.valueVar,
+							Operator: "!=",
+							Value:    "nil",
+							Raw:      info.valueVar + " != nil",
+						}
+						result[funcName] = append(result[funcName], ifBranchFact{
+							varName:    info.valueVar,
+							constraint: constraint,
+							startPos:   ifStmt.Body.Lbrace,
+							endPos:     ifStmt.Body.Rbrace,
+						})
+					}
+				}
 			}
 
 			varName, op, value, ok := extractConditionFact(ifStmt.Cond, pass)
@@ -719,6 +855,143 @@ func collectAllIfBranchFacts(pass *analysis.Pass, insp *inspector.Inspector, fun
 	})
 
 	return result
+}
+
+// extractTypeAssertInfo extracts information from a type assertion assignment.
+// Handles patterns like: v, ok := x.(Type)
+// Returns the info and true if this is a valid type assertion assignment.
+//
+// requires: pass != nil
+func extractTypeAssertInfo(assign *ast.AssignStmt, pass *analysis.Pass) (typeAssertInfo, bool) {
+	// Must have exactly 2 LHS values and 1 RHS value
+	if len(assign.Lhs) != 2 || len(assign.Rhs) != 1 {
+		return typeAssertInfo{}, false
+	}
+
+	// RHS must be a type assertion
+	typeAssert, isTypeAssert := assign.Rhs[0].(*ast.TypeAssertExpr)
+	if !isTypeAssert {
+		return typeAssertInfo{}, false
+	}
+
+	// Get the value variable name (first LHS)
+	valueIdent, isValueIdent := assign.Lhs[0].(*ast.Ident)
+	if !isValueIdent || valueIdent.Name == "_" {
+		return typeAssertInfo{}, false
+	}
+
+	// Get the ok variable name (second LHS)
+	okIdent, isOkIdent := assign.Lhs[1].(*ast.Ident)
+	if !isOkIdent || okIdent.Name == "_" {
+		return typeAssertInfo{}, false
+	}
+
+	// Check if the asserted type is a pointer or interface type
+	isPointerOrInterface := false
+	if typeAssert.Type != nil && pass.TypesInfo != nil {
+		assertedType := pass.TypesInfo.TypeOf(typeAssert.Type)
+		if assertedType != nil {
+			isPointerOrInterface = isPointerType(assertedType) || isInterfaceType(assertedType)
+		}
+	}
+
+	return typeAssertInfo{
+		valueVar:             valueIdent.Name,
+		okVar:                okIdent.Name,
+		isPointerOrInterface: isPointerOrInterface,
+	}, true
+}
+
+// extractMapLookupInfo extracts information from a map lookup assignment.
+// Handles patterns like: v, ok := m[k]
+// Returns the info and true if this is a valid map lookup assignment with ok.
+//
+// requires: pass != nil
+func extractMapLookupInfo(assign *ast.AssignStmt, pass *analysis.Pass) (mapLookupInfo, bool) {
+	// Must have exactly 2 LHS values and 1 RHS value
+	if len(assign.Lhs) != 2 || len(assign.Rhs) != 1 {
+		return mapLookupInfo{}, false
+	}
+
+	// RHS must be an index expression (map access)
+	indexExpr, isIndexExpr := assign.Rhs[0].(*ast.IndexExpr)
+	if !isIndexExpr {
+		return mapLookupInfo{}, false
+	}
+
+	// Check that the indexed expression is a map type
+	if pass.TypesInfo == nil {
+		return mapLookupInfo{}, false
+	}
+	mapType := pass.TypesInfo.TypeOf(indexExpr.X)
+	if mapType == nil {
+		return mapLookupInfo{}, false
+	}
+	mapT, isMap := mapType.Underlying().(*gotypes.Map)
+	if !isMap {
+		return mapLookupInfo{}, false
+	}
+
+	// Get the value variable name (first LHS)
+	valueIdent, isValueIdent := assign.Lhs[0].(*ast.Ident)
+	if !isValueIdent || valueIdent.Name == "_" {
+		return mapLookupInfo{}, false
+	}
+
+	// Get the ok variable name (second LHS)
+	okIdent, isOkIdent := assign.Lhs[1].(*ast.Ident)
+	if !isOkIdent || okIdent.Name == "_" {
+		return mapLookupInfo{}, false
+	}
+
+	// Check if the map value type is a pointer or interface type
+	// (slices, maps, and channels can still be nil even when key exists)
+	isPointerOrInterface := false
+	elemType := mapT.Elem()
+	if elemType != nil {
+		isPointerOrInterface = isPointerType(elemType) || isInterfaceType(elemType)
+	}
+
+	return mapLookupInfo{
+		valueVar:             valueIdent.Name,
+		okVar:                okIdent.Name,
+		isPointerOrInterface: isPointerOrInterface,
+	}, true
+}
+
+// isOkCheck checks if a condition is just checking a boolean variable (the ok from type assertion).
+// Handles: ok, ok == true
+func isOkCheck(cond ast.Expr, okVarName string) bool {
+	// Direct identifier check: if ok { }
+	if ident, isIdent := cond.(*ast.Ident); isIdent {
+		return ident.Name == okVarName
+	}
+
+	// Binary expression check: if ok == true { } (less common but valid)
+	if binExpr, isBinary := cond.(*ast.BinaryExpr); isBinary {
+		if binExpr.Op == token.EQL {
+			// Check for okVar == true
+			if ident, isIdent := binExpr.X.(*ast.Ident); isIdent && ident.Name == okVarName {
+				if trueIdent, isTrueIdent := binExpr.Y.(*ast.Ident); isTrueIdent && trueIdent.Name == "true" {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
+}
+
+// isPointerType checks if a type is a pointer type.
+func isPointerType(t gotypes.Type) bool {
+	_, ok := t.Underlying().(*gotypes.Pointer)
+	return ok
+}
+
+// isInterfaceType checks if a type is an interface type.
+func isInterfaceType(t gotypes.Type) bool {
+	_, ok := t.Underlying().(*gotypes.Interface)
+	return ok
 }
 
 // isEarlyExit checks if a block always exits (return, panic, continue, break).

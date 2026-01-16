@@ -107,3 +107,13 @@ func TestAnalyzerIfBranch(t *testing.T) {
 	testdata := analysistest.TestData()
 	analysistest.Run(t, testdata, analyzer.Analyzer, "ifbranch")
 }
+
+func TestAnalyzerTypeAssert(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "typeassert")
+}
+
+func TestAnalyzerMapCheck(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "mapcheck")
+}
