@@ -14,6 +14,7 @@ import (
 	"golang.org/x/tools/go/analysis/passes/inspect"
 	"golang.org/x/tools/go/ast/inspector"
 
+	"github.com/gobound/gobound/pkg/builtins"
 	"github.com/gobound/gobound/pkg/parser"
 	"github.com/gobound/gobound/pkg/stdlib"
 	"github.com/gobound/gobound/pkg/types"
@@ -2408,6 +2409,13 @@ func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, con
 				}
 			}
 		}
+
+		// Check builtin functions with known return properties
+		// e.g., len() >= 0, cap() >= 0, make() != nil, new() != nil
+		calledFuncName := getFuncName(e.Fun)
+		if builtins.SatisfiesConstraint(calledFuncName, 0, constraint) {
+			return satisfied
+		}
 	}
 
 	// Can't prove either way for non-literals
@@ -3126,9 +3134,8 @@ func isNonNilExpr(expr ast.Expr, info *gotypes.Info) bool {
 func isNonNilCallExpr(call *ast.CallExpr, info *gotypes.Info) bool {
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
-		// Built-in functions: make, new
-		switch fun.Name {
-		case "make", "new":
+		// Check if this builtin is known to return non-nil
+		if builtins.ReturnsNonNil(fun.Name) {
 			return true
 		}
 

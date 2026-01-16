@@ -142,3 +142,8 @@ func TestAnalyzerMethodChain(t *testing.T) {
 	testdata := analysistest.TestData()
 	analysistest.Run(t, testdata, analyzer.Analyzer, "methodchain")
 }
+
+func TestAnalyzerBuiltinReturn(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "builtinreturn")
+}
