@@ -12,9 +12,7 @@ func TestCrossFileRequires() {
 
 func TestCrossFileReturnPropagation() {
 	cfg := NewConfig()
-	UseConfig(cfg) // want "cannot prove constraint: cfg != nil"
-	// NOTE: Cross-file return propagation is a known limitation.
-	// The analyzer doesn't propagate return constraints across files.
+	UseConfig(cfg) // OK - NewConfig() returns != nil propagates to cfg
 }
 
 func TestCrossFileConditionalReturn() {

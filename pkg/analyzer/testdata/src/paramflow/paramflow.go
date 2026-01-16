@@ -338,16 +338,15 @@ func level1(x *int) {
 // requires: original != nil
 func assignFromConstrainedParam(original *int) {
 	modified := original // Assignment from constrained param
-	// Note: Currently assignment tracking doesn't propagate parameter constraints
-	// to local variables - this is a known limitation
-	inner(modified) // want "cannot prove constraint: x != nil"
+	// Alias propagation: modified inherits original's constraint
+	inner(modified) // OK - modified is an alias of constrained original
 }
 
 // requires: p != nil
 func paramReassignment(p *int, other *int) {
 	inner(p) // OK - p is constrained
 	p = other
-	// Note: After reassignment, p no longer has the parameter constraint
-	// But currently we don't track reassignment breaking constraints
-	inner(p) // OK - current implementation still sees p as constrained (known limitation)
+	// After reassignment, p no longer has the parameter constraint
+	// because p now holds a different value (other)
+	inner(p) // want "cannot prove constraint: x != nil"
 }

@@ -75,8 +75,17 @@ type errorCheck struct {
 // Used to propagate requires constraints: if outer() requires x != nil,
 // then uses of x inside outer() satisfy != nil checks.
 type parameterFact struct {
-	paramName  string           // Parameter name: "x"
-	constraint types.Constraint // The constraint from requires
+	paramName       string           // Parameter name: "x"
+	constraint      types.Constraint // The constraint from requires
+	invalidAfterPos token.Pos        // Position after which this fact is invalid (due to reassignment), 0 if never invalidated
+}
+
+// variableAlias tracks when a variable is assigned from another variable.
+// Used to propagate parameter constraints through assignments: modified := original
+type variableAlias struct {
+	variable string    // The new variable: "modified"
+	aliasOf  string    // The original variable: "original"
+	pos      token.Pos // Position of the assignment
 }
 
 // ifBranchFact tracks a fact that holds within a specific code range.
@@ -126,6 +135,12 @@ func run(pass *analysis.Pass) (interface{}, error) {
 	// Collect literal assignments from function bodies (for assignment tracking)
 	funcLiteralAssignments := collectAllLiteralAssignments(pass, insp, funcConstraints)
 
+	// Collect variable aliases (for propagating constraints through assignments)
+	funcVariableAliases := collectVariableAliases(pass, insp, funcConstraints)
+
+	// Collect parameter reassignments (to invalidate parameter facts after reassignment)
+	funcParamReassignments := collectParameterReassignments(pass, insp, funcConstraints)
+
 	// Collect return facts from function call assignments (for return propagation)
 	funcReturnFacts := collectAllReturnFacts(pass, insp, funcConstraints)
 
@@ -139,7 +154,7 @@ func run(pass *analysis.Pass) (interface{}, error) {
 	funcIfBranchFacts := collectAllIfBranchFacts(pass, insp, funcConstraints)
 
 	// Check call sites
-	checkAllCallSites(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcParameterFacts, funcIfBranchFacts)
+	checkAllCallSites(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcVariableAliases, funcParamReassignments, funcReturnFacts, funcErrorChecks, funcParameterFacts, funcIfBranchFacts)
 
 	// Check return statements
 	checkAllReturnStmts(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcIfBranchFacts)
@@ -355,6 +370,116 @@ func collectAllLiteralAssignments(pass *analysis.Pass, insp *inspector.Inspector
 				isNonNil: true,
 				line:     assignPos.Line,
 			})
+		}
+	})
+
+	return result
+}
+
+// collectVariableAliases collects variable-to-variable assignments.
+// When modified := original, we track that modified is an alias of original.
+// This allows parameter constraints to propagate through assignments.
+//
+// requires: pass != nil
+// requires: insp != nil
+// returns: result != nil
+func collectVariableAliases(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo) map[string][]variableAlias {
+	result := make(map[string][]variableAlias)
+
+	assignFilter := []ast.Node{(*ast.AssignStmt)(nil)}
+	insp.Preorder(assignFilter, func(n ast.Node) {
+		assign := n.(*ast.AssignStmt)
+
+		// Only process single assignments
+		if len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			return
+		}
+
+		// Get the variable name on LHS
+		lhsIdent, ok := assign.Lhs[0].(*ast.Ident)
+		if !ok {
+			return
+		}
+
+		// Check if RHS is also an identifier (variable-to-variable assignment)
+		rhsIdent, ok := assign.Rhs[0].(*ast.Ident)
+		if !ok || rhsIdent.Name == "nil" {
+			return
+		}
+
+		// Find which function this assignment is in
+		assignPos := pass.Fset.Position(assign.Pos())
+		funcName := findContainingFunction(pass, assignPos.Line, funcConstraints)
+		if funcName == "" {
+			return
+		}
+
+		result[funcName] = append(result[funcName], variableAlias{
+			variable: lhsIdent.Name,
+			aliasOf:  rhsIdent.Name,
+			pos:      assign.Pos(),
+		})
+	})
+
+	return result
+}
+
+// collectParameterReassignments finds where parameters are reassigned.
+// This invalidates parameter facts after the reassignment point.
+//
+// requires: pass != nil
+// requires: insp != nil
+// returns: result != nil (map from funcName to map from paramName to invalidation position)
+func collectParameterReassignments(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo) map[string]map[string]token.Pos {
+	result := make(map[string]map[string]token.Pos)
+
+	assignFilter := []ast.Node{(*ast.AssignStmt)(nil)}
+	insp.Preorder(assignFilter, func(n ast.Node) {
+		assign := n.(*ast.AssignStmt)
+
+		// Process all LHS identifiers
+		for _, lhs := range assign.Lhs {
+			ident, ok := lhs.(*ast.Ident)
+			if !ok {
+				continue
+			}
+
+			// Find which function this assignment is in
+			assignPos := pass.Fset.Position(assign.Pos())
+			funcName := findContainingFunction(pass, assignPos.Line, funcConstraints)
+			if funcName == "" {
+				continue
+			}
+
+			// Check if this is a parameter name
+			info, exists := funcConstraints[funcName]
+			if !exists {
+				continue
+			}
+
+			isParam := false
+			for _, paramName := range info.paramNames {
+				if paramName == ident.Name {
+					isParam = true
+					break
+				}
+			}
+			// Also check receiver
+			if info.receiverName == ident.Name {
+				isParam = true
+			}
+
+			if !isParam {
+				continue
+			}
+
+			// This is a reassignment of a parameter - only track the first reassignment
+			if result[funcName] == nil {
+				result[funcName] = make(map[string]token.Pos)
+			}
+			if _, alreadyTracked := result[funcName][ident.Name]; !alreadyTracked {
+				result[funcName][ident.Name] = assign.Pos()
+			}
 		}
 	})
 
@@ -1175,11 +1300,11 @@ func hasExitStatement(body *ast.BlockStmt) bool {
 //
 // requires: pass != nil
 // requires: insp != nil
-func checkAllCallSites(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact, funcIfBranchFacts map[string][]ifBranchFact) {
+func checkAllCallSites(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcVariableAliases map[string][]variableAlias, funcParamReassignments map[string]map[string]token.Pos, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact, funcIfBranchFacts map[string][]ifBranchFact) {
 	callFilter := []ast.Node{(*ast.CallExpr)(nil)}
 	insp.Preorder(callFilter, func(n ast.Node) {
 		call := n.(*ast.CallExpr)
-		checkCallSite(pass, call, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcParameterFacts, funcIfBranchFacts)
+		checkCallSite(pass, call, funcConstraints, funcAssumes, funcLiteralAssignments, funcVariableAliases, funcParamReassignments, funcReturnFacts, funcErrorChecks, funcParameterFacts, funcIfBranchFacts)
 	})
 }
 
@@ -1199,7 +1324,7 @@ func checkAllReturnStmts(pass *analysis.Pass, insp *inspector.Inspector, funcCon
 //
 // requires: pass != nil
 // requires: call != nil
-func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact, funcIfBranchFacts map[string][]ifBranchFact) {
+func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcVariableAliases map[string][]variableAlias, funcParamReassignments map[string]map[string]token.Pos, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact, funcIfBranchFacts map[string][]ifBranchFact) {
 	// Get the function name being called
 	funcName := getFuncName(call.Fun)
 	if funcName == "" {
@@ -1222,14 +1347,20 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 	// Get literal assignments that are before this call line
 	activeLiterals := getActiveLiteralAssignments(funcLiteralAssignments, callerFunc, callPos.Line)
 
+	// Get variable aliases that are before this call position
+	activeAliases := getActiveVariableAliases(funcVariableAliases, callerFunc, call.Pos())
+
+	// Get parameter reassignments for this function
+	paramReassignments := funcParamReassignments[callerFunc]
+
 	// Get error checks that completed before this call line
 	activeErrorChecks := getActiveErrorChecks(funcErrorChecks, callerFunc, callPos.Line)
 
 	// Get return facts that apply before this call line, considering error checks for conditions
 	activeReturnFacts := getActiveReturnFacts(funcReturnFacts, callerFunc, callPos.Line, activeErrorChecks)
 
-	// Get parameter facts for the caller function
-	activeParamFacts := funcParameterFacts[callerFunc]
+	// Get parameter facts for the caller function (filtering out reassigned ones)
+	activeParamFacts := getActiveParameterFacts(funcParameterFacts[callerFunc], paramReassignments, call.Pos())
 
 	// Get if-branch facts that apply at this call position
 	activeIfBranchFacts := getActiveIfBranchFacts(pass, funcIfBranchFacts, callerFunc, call.Pos())
@@ -1248,7 +1379,7 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 			// This is a receiver constraint - check the receiver expression
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 				receiverExpr := sel.X
-				result := checkArgAgainstConstraintWithContext(pass, receiverExpr, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, activeParamFacts, activeIfBranchFacts)
+				result := checkArgAgainstConstraintWithContext(pass, receiverExpr, constraint, activeAssumes, activeLiterals, activeAliases, activeReturnFacts, funcConstraints, activeParamFacts, activeIfBranchFacts)
 
 				// Build a method call expression string: receiver.Method()
 				methodCallStr := formatExpr(pass, receiverExpr) + "." + funcName + "()"
@@ -1285,7 +1416,7 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 		}
 
 		arg := call.Args[paramIdx]
-		result := checkArgAgainstConstraintWithContext(pass, arg, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, activeParamFacts, activeIfBranchFacts)
+		result := checkArgAgainstConstraintWithContext(pass, arg, constraint, activeAssumes, activeLiterals, activeAliases, activeReturnFacts, funcConstraints, activeParamFacts, activeIfBranchFacts)
 
 		switch result {
 		case violated:
@@ -1325,6 +1456,44 @@ func getActiveLiteralAssignments(funcLiteralAssignments map[string][]literalAssi
 			// Always use the latest assignment for each variable
 			result[la.variable] = la
 		}
+	}
+	return result
+}
+
+// getActiveVariableAliases returns variable aliases that are before a given position.
+// Maps from variable name to the variable it's an alias of.
+//
+// returns: result != nil
+func getActiveVariableAliases(funcVariableAliases map[string][]variableAlias, funcName string, pos token.Pos) map[string]string {
+	result := make(map[string]string)
+	if funcName == "" {
+		return result
+	}
+
+	for _, va := range funcVariableAliases[funcName] {
+		if va.pos < pos {
+			// Track the latest alias for each variable
+			result[va.variable] = va.aliasOf
+		}
+	}
+	return result
+}
+
+// getActiveParameterFacts returns parameter facts that are still valid at a given position.
+// A parameter fact is invalid if the parameter was reassigned before this position.
+//
+// returns: result != nil
+func getActiveParameterFacts(paramFacts []parameterFact, reassignments map[string]token.Pos, pos token.Pos) []parameterFact {
+	var result []parameterFact
+	for _, pf := range paramFacts {
+		// Check if this parameter was reassigned before our position
+		if reassignPos, wasReassigned := reassignments[pf.paramName]; wasReassigned {
+			if reassignPos < pos {
+				// Parameter was reassigned before this position, skip this fact
+				continue
+			}
+		}
+		result = append(result, pf)
 	}
 	return result
 }
@@ -1417,12 +1586,12 @@ func getActiveIfBranchFacts(pass *analysis.Pass, funcIfBranchFacts map[string][]
 
 // checkArgAgainstConstraintWithContext extends checkArgAgainstConstraint with additional context.
 // It considers literal assignments, return facts, error check facts, function return constraints,
-// parameter facts from the caller's requires annotations, and if-branch facts.
-func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, constraint types.Constraint, assumes []types.Constraint, literals map[string]literalAssignment, returnFacts []types.Constraint, funcConstraints map[string]*funcInfo, paramFacts []parameterFact, ifBranchFacts []types.Constraint) checkResult {
+// parameter facts from the caller's requires annotations, variable aliases, and if-branch facts.
+func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, constraint types.Constraint, assumes []types.Constraint, literals map[string]literalAssignment, aliases map[string]string, returnFacts []types.Constraint, funcConstraints map[string]*funcInfo, paramFacts []parameterFact, ifBranchFacts []types.Constraint) checkResult {
 	// Handle compound constraints with && (AND)
 	if constraint.Logic == "&&" {
 		for _, child := range constraint.Children {
-			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints, paramFacts, ifBranchFacts)
+			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, aliases, returnFacts, funcConstraints, paramFacts, ifBranchFacts)
 			if result == violated {
 				return violated // If any child fails, overall fails
 			}
@@ -1437,7 +1606,7 @@ func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, con
 	if constraint.Logic == "||" {
 		hasUnknown := false
 		for _, child := range constraint.Children {
-			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints, paramFacts, ifBranchFacts)
+			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, aliases, returnFacts, funcConstraints, paramFacts, ifBranchFacts)
 			if result == satisfied {
 				return satisfied // If any child passes, overall passes
 			}
@@ -1468,10 +1637,22 @@ func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, con
 	// Check parameter facts: if arg is an identifier matching a parameter with a constraint
 	// that satisfies the required constraint, we're good.
 	// e.g., outer(x *int) has "requires: x != nil", and calls inner(x) which also requires != nil
+	// Also check aliases: if arg is an alias of a constrained parameter, propagate the constraint.
 	if ident, ok := arg.(*ast.Ident); ok {
+		// Direct parameter check
 		for _, pf := range paramFacts {
 			if pf.paramName == ident.Name && constraintSatisfies(pf.constraint, constraint) {
 				return satisfied
+			}
+		}
+
+		// Check if this variable is an alias of a constrained parameter
+		// e.g., modified := original where original has a requires constraint
+		if aliasOf, isAlias := aliases[ident.Name]; isAlias {
+			for _, pf := range paramFacts {
+				if pf.paramName == aliasOf && constraintSatisfies(pf.constraint, constraint) {
+					return satisfied
+				}
 			}
 		}
 	}
@@ -1719,8 +1900,8 @@ func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints m
 		// or any constraint (for single-value returns)
 		for i, result := range ret.Results {
 			if constraint.Variable == "result" || i == 0 {
-				// Pass nil for paramFacts as return statements don't propagate parameter constraints
-				checkResult := checkArgAgainstConstraintWithContext(pass, result, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, nil, activeIfBranchFacts)
+				// Pass nil for paramFacts and empty map for aliases as return statements don't propagate parameter constraints
+				checkResult := checkArgAgainstConstraintWithContext(pass, result, constraint, activeAssumes, activeLiterals, nil, activeReturnFacts, funcConstraints, nil, activeIfBranchFacts)
 				switch checkResult {
 				case violated:
 					pass.Reportf(ret.Pos(), "return violates constraint: %s (returning %s)",
