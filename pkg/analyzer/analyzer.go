@@ -15,6 +15,7 @@ import (
 	"golang.org/x/tools/go/ast/inspector"
 
 	"github.com/gobound/gobound/pkg/parser"
+	"github.com/gobound/gobound/pkg/stdlib"
 	"github.com/gobound/gobound/pkg/types"
 )
 
@@ -230,10 +231,14 @@ func buildFuncConstraintsMap(pass *analysis.Pass, insp *inspector.Inspector, con
 }
 
 // findFunctionForConstraint finds which function a constraint belongs to.
+// The constraint must be in the same file as the function declaration.
+// For deterministic results when multiple functions have the same distance,
+// selects the function with the alphabetically smallest name.
 //
 // requires: pass != nil
 func findFunctionForConstraint(pass *analysis.Pass, c types.Constraint, funcConstraints map[string]*funcInfo) string {
 	constraintLine := c.Line
+	constraintFile := c.File
 
 	var bestFunc string
 	bestDist := int(^uint(0) >> 1) // Max int
@@ -242,12 +247,21 @@ func findFunctionForConstraint(pass *analysis.Pass, c types.Constraint, funcCons
 		if info.decl == nil {
 			continue
 		}
-		funcLine := pass.Fset.Position(info.decl.Pos()).Line
+		funcPos := pass.Fset.Position(info.decl.Pos())
+		funcLine := funcPos.Line
+		funcFile := funcPos.Filename
+
+		// The constraint must be in the same file as the function declaration
+		if constraintFile != funcFile {
+			continue
+		}
 
 		// The constraint should be before the function declaration
 		if funcLine > constraintLine {
 			dist := funcLine - constraintLine
-			if dist < bestDist {
+			// Use < for distance, but for ties use <= with alphabetic comparison
+			// This ensures deterministic results regardless of map iteration order
+			if dist < bestDist || (dist == bestDist && (bestFunc == "" || funcName < bestFunc)) {
 				bestDist = dist
 				bestFunc = funcName
 			}
@@ -319,7 +333,7 @@ func collectAllLiteralAssignments(pass *analysis.Pass, insp *inspector.Inspector
 
 		// Find which function this assignment is in
 		assignPos := pass.Fset.Position(assign.Pos())
-		funcName := findContainingFunction(pass, assignPos.Line, funcConstraints)
+		funcName := findContainingFunctionInFile(pass, assign.Pos(), funcConstraints)
 		if funcName == "" {
 			return
 		}
@@ -408,8 +422,7 @@ func collectVariableAliases(pass *analysis.Pass, insp *inspector.Inspector, func
 		}
 
 		// Find which function this assignment is in
-		assignPos := pass.Fset.Position(assign.Pos())
-		funcName := findContainingFunction(pass, assignPos.Line, funcConstraints)
+		funcName := findContainingFunctionInFile(pass, assign.Pos(), funcConstraints)
 		if funcName == "" {
 			return
 		}
@@ -445,8 +458,7 @@ func collectParameterReassignments(pass *analysis.Pass, insp *inspector.Inspecto
 			}
 
 			// Find which function this assignment is in
-			assignPos := pass.Fset.Position(assign.Pos())
-			funcName := findContainingFunction(pass, assignPos.Line, funcConstraints)
+			funcName := findContainingFunctionInFile(pass, assign.Pos(), funcConstraints)
 			if funcName == "" {
 				continue
 			}
@@ -489,6 +501,7 @@ func collectParameterReassignments(pass *analysis.Pass, insp *inspector.Inspecto
 // collectAllReturnFacts collects facts from function call assignments.
 // When cfg := NewConfig() and NewConfig has "returns: result != nil",
 // the variable cfg gets the fact "cfg != nil".
+// Also collects facts from stdlib function calls (e.g., os.ReadFile, strings.Split).
 //
 // requires: pass != nil
 // requires: insp != nil
@@ -516,36 +529,90 @@ func collectAllReturnFacts(pass *analysis.Pass, insp *inspector.Inspector, funcC
 			return
 		}
 
-		// Look up constraints for the called function
-		calledInfo, ok := funcConstraints[calledFunc]
-		if !ok || len(calledInfo.returns) == 0 {
-			return
-		}
-
 		// Find which function this assignment is in
 		assignPos := pass.Fset.Position(assign.Pos())
-		funcName := findContainingFunction(pass, assignPos.Line, funcConstraints)
+		funcName := findContainingFunctionInFile(pass, assign.Pos(), funcConstraints)
 		if funcName == "" {
 			return
 		}
 
-		// Map return constraints to assigned variables by position
-		// For x, err := Parse(), returns[0] maps to x, returns[1] maps to err
-		for i, returnConstraint := range calledInfo.returns {
-			if i >= len(assign.Lhs) {
-				break
+		// First, try to look up constraints for the called function (local project functions)
+		calledInfo, hasLocalConstraints := funcConstraints[calledFunc]
+		if hasLocalConstraints && len(calledInfo.returns) > 0 {
+			// Map return constraints to assigned variables by position
+			// For x, err := Parse(), returns[0] maps to x, returns[1] maps to err
+			for i, returnConstraint := range calledInfo.returns {
+				if i >= len(assign.Lhs) {
+					break
+				}
+
+				lhs, ok := assign.Lhs[i].(*ast.Ident)
+				if !ok || lhs.Name == "_" {
+					continue
+				}
+
+				// Create a fact about this variable based on the return constraint
+				fact := types.Constraint{
+					Variable: lhs.Name,
+					Operator: returnConstraint.Operator,
+					Value:    returnConstraint.Value,
+					Kind:     "fact", // Internal marker
+				}
+
+				rf := returnFact{
+					variable:  lhs.Name,
+					fact:      fact,
+					line:      assignPos.Line,
+					condition: returnConstraint.Condition,
+				}
+
+				// If there's a condition, map its variable to the actual assigned variable
+				// e.g., for "returns: result != nil (when err == nil)" with "cfg, e := Parse()"
+				// the condition variable "err" should map to "e"
+				if returnConstraint.Condition != nil {
+					condVar := returnConstraint.Condition.Variable
+					// Try to find which position the condition variable refers to
+					// In Go error patterns, "err" typically refers to the last return value
+					if condVar == "err" && len(assign.Lhs) >= 2 {
+						if lastLhs, ok := assign.Lhs[len(assign.Lhs)-1].(*ast.Ident); ok {
+							rf.conditionTargetVar = lastLhs.Name
+						}
+					}
+				}
+
+				result[funcName] = append(result[funcName], rf)
+			}
+			return
+		}
+
+		// If no local constraints, check stdlib facts
+		pkgName, fnName := getStdlibFuncPath(pass, call.Fun)
+		if pkgName == "" || fnName == "" {
+			return
+		}
+
+		stdlibFact := stdlib.LookupByParts(pkgName, fnName)
+		if stdlibFact == nil || len(stdlibFact.ReturnFacts) == 0 {
+			return
+		}
+
+		// Map stdlib return facts to assigned variables by position
+		for _, stdReturnFact := range stdlibFact.ReturnFacts {
+			pos := stdReturnFact.Position
+			if pos >= len(assign.Lhs) {
+				continue
 			}
 
-			lhs, ok := assign.Lhs[i].(*ast.Ident)
+			lhs, ok := assign.Lhs[pos].(*ast.Ident)
 			if !ok || lhs.Name == "_" {
 				continue
 			}
 
-			// Create a fact about this variable based on the return constraint
+			// Create a fact about this variable based on the stdlib return fact
 			fact := types.Constraint{
 				Variable: lhs.Name,
-				Operator: returnConstraint.Operator,
-				Value:    returnConstraint.Value,
+				Operator: stdReturnFact.Constraint.Operator,
+				Value:    stdReturnFact.Constraint.Value,
 				Kind:     "fact", // Internal marker
 			}
 
@@ -553,15 +620,14 @@ func collectAllReturnFacts(pass *analysis.Pass, insp *inspector.Inspector, funcC
 				variable:  lhs.Name,
 				fact:      fact,
 				line:      assignPos.Line,
-				condition: returnConstraint.Condition,
+				condition: stdReturnFact.Condition,
 			}
 
 			// If there's a condition, map its variable to the actual assigned variable
-			// e.g., for "returns: result != nil (when err == nil)" with "cfg, e := Parse()"
+			// e.g., for condition "err == nil" with "data, e := os.ReadFile(path)"
 			// the condition variable "err" should map to "e"
-			if returnConstraint.Condition != nil {
-				condVar := returnConstraint.Condition.Variable
-				// Try to find which position the condition variable refers to
+			if stdReturnFact.Condition != nil {
+				condVar := stdReturnFact.Condition.Variable
 				// In Go error patterns, "err" typically refers to the last return value
 				if condVar == "err" && len(assign.Lhs) >= 2 {
 					if lastLhs, ok := assign.Lhs[len(assign.Lhs)-1].(*ast.Ident); ok {
@@ -604,7 +670,7 @@ func collectAllErrorChecks(pass *analysis.Pass, insp *inspector.Inspector, funcC
 
 		// Find which function this if statement is in
 		ifPos := pass.Fset.Position(ifStmt.Pos())
-		funcName := findContainingFunction(pass, ifPos.Line, funcConstraints)
+		funcName := findContainingFunctionInFile(pass, ifStmt.Pos(), funcConstraints)
 		if funcName == "" {
 			return
 		}
@@ -1339,7 +1405,7 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 
 	// Find which function this call is in (for assumes context)
 	callPos := pass.Fset.Position(call.Pos())
-	callerFunc := findContainingFunction(pass, callPos.Line, funcConstraints)
+	callerFunc := findContainingFunctionInFile(pass, call.Pos(), funcConstraints)
 
 	// Get assumes that are before this call line
 	activeAssumes := getActiveAssumes(funcAssumes, callerFunc, callPos.Line)
@@ -1825,17 +1891,25 @@ func findParamIndex(variable string, paramNames []string) int {
 	return -1
 }
 
-// findContainingFunction finds which function contains a given line.
+// findContainingFunctionInFile finds which function contains a given position.
+// It checks both the file path and line number to ensure accurate matching
+// in multi-file packages.
 //
 // requires: pass != nil
-func findContainingFunction(pass *analysis.Pass, line int, funcConstraints map[string]*funcInfo) string {
+func findContainingFunctionInFile(pass *analysis.Pass, pos token.Pos, funcConstraints map[string]*funcInfo) string {
+	posInfo := pass.Fset.Position(pos)
+	posFile := posInfo.Filename
+	posLine := posInfo.Line
+
 	for name, info := range funcConstraints {
 		if info.decl == nil || info.decl.Body == nil {
 			continue
 		}
 		bodyStart := pass.Fset.Position(info.decl.Body.Pos())
 		bodyEnd := pass.Fset.Position(info.decl.Body.End())
-		if line >= bodyStart.Line && line <= bodyEnd.Line {
+		// Must be in the same file AND within the line range
+		if posFile == bodyStart.Filename &&
+			posLine >= bodyStart.Line && posLine <= bodyEnd.Line {
 			return name
 		}
 	}
@@ -1866,10 +1940,9 @@ func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints m
 		return
 	}
 
-	retPos := pass.Fset.Position(ret.Pos())
-
 	// Find which function this return is in
-	containingName := findContainingFunction(pass, retPos.Line, funcConstraints)
+	retPos := pass.Fset.Position(ret.Pos())
+	containingName := findContainingFunctionInFile(pass, ret.Pos(), funcConstraints)
 	if containingName == "" {
 		return
 	}
@@ -2329,6 +2402,42 @@ func getFuncName(expr ast.Expr) string {
 	default:
 		return ""
 	}
+}
+
+// getStdlibFuncPath extracts the full function path (package.Function) from a call expression.
+// This is used to look up stdlib facts. Returns empty strings if not a qualified call.
+// For example, os.ReadFile returns ("os", "ReadFile").
+//
+// requires: pass != nil
+// requires: expr != nil
+func getStdlibFuncPath(pass *analysis.Pass, expr ast.Expr) (pkgName, funcName string) {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return "", ""
+	}
+
+	funcName = sel.Sel.Name
+
+	// The X part should be an identifier referring to a package
+	ident, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return "", ""
+	}
+
+	// Use type info to verify this is a package reference
+	if pass.TypesInfo != nil {
+		if obj, ok := pass.TypesInfo.Uses[ident]; ok {
+			if _, isPkg := obj.(*gotypes.PkgName); isPkg {
+				pkgName = ident.Name
+				return pkgName, funcName
+			}
+		}
+	}
+
+	// Fallback: just use the identifier name
+	// This may not be accurate for all cases but handles common patterns
+	pkgName = ident.Name
+	return pkgName, funcName
 }
 
 // formatExpr formats an expression as a string for diagnostic messages.

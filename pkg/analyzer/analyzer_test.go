@@ -117,3 +117,8 @@ func TestAnalyzerMapCheck(t *testing.T) {
 	testdata := analysistest.TestData()
 	analysistest.Run(t, testdata, analyzer.Analyzer, "mapcheck")
 }
+
+func TestAnalyzerStdlib(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "stdlib")
+}
