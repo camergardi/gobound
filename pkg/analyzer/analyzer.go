@@ -192,7 +192,7 @@ func run(pass *analysis.Pass) (interface{}, error) {
 	checkAllCallSites(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcVariableAliases, funcParamReassignments, funcReturnFacts, funcErrorChecks, funcParameterFacts, funcIfBranchFacts)
 
 	// Check return statements
-	checkAllReturnStmts(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcIfBranchFacts)
+	checkAllReturnStmts(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcParameterFacts, funcIfBranchFacts)
 
 	return nil, nil
 }
@@ -793,9 +793,19 @@ func getAllRequires(info *funcInfo) []inferredConstraint {
 	return result
 }
 
-// hasInferredConstraint checks if an equivalent inferred constraint already exists.
-// Two constraints are equivalent if they have the same paramName, operator, and value.
+// hasInferredConstraint checks if an equivalent constraint already exists
+// (either explicit or inferred). This prevents duplicate inferred constraints
+// and avoids adding inferred constraints when explicit ones already exist.
 func hasInferredConstraint(info *funcInfo, c inferredConstraint) bool {
+	// Check explicit requires first
+	for _, existing := range info.requires {
+		if existing.Variable == c.paramName &&
+			existing.Operator == c.constraint.Operator &&
+			existing.Value == c.constraint.Value {
+			return true // Explicit constraint already exists
+		}
+	}
+	// Check already inferred constraints
 	for _, existing := range info.inferredRequires {
 		if existing.paramName == c.paramName &&
 			existing.constraint.Operator == c.constraint.Operator &&
@@ -1809,11 +1819,11 @@ func checkAllCallSites(pass *analysis.Pass, insp *inspector.Inspector, funcConst
 //
 // requires: pass != nil
 // requires: insp != nil
-func checkAllReturnStmts(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcIfBranchFacts map[string][]ifBranchFact) {
+func checkAllReturnStmts(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact, funcIfBranchFacts map[string][]ifBranchFact) {
 	returnFilter := []ast.Node{(*ast.ReturnStmt)(nil)}
 	insp.Preorder(returnFilter, func(n ast.Node) {
 		ret := n.(*ast.ReturnStmt)
-		checkReturnStmt(pass, ret, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcIfBranchFacts)
+		checkReturnStmt(pass, ret, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcParameterFacts, funcIfBranchFacts)
 	})
 }
 
@@ -2499,7 +2509,7 @@ func getActiveAssumes(funcAssumes map[string][]assumeInfo, funcName string, line
 //
 // requires: pass != nil
 // requires: ret != nil
-func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcIfBranchFacts map[string][]ifBranchFact) {
+func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact, funcIfBranchFacts map[string][]ifBranchFact) {
 	if len(ret.Results) == 0 {
 		return
 	}
@@ -2531,14 +2541,18 @@ func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints m
 	// Get return facts that apply before this return, considering error checks and if-branch facts for conditions
 	activeReturnFacts := getActiveReturnFacts(funcReturnFacts, containingName, retPos.Line, activeErrorChecks, activeIfBranchFacts)
 
+	// Get parameter facts for the containing function (so we can prove return constraints from parameter constraints)
+	// For example: requires: qb != nil + return qb -> satisfies returns: result != nil
+	activeParamFacts := funcParameterFacts[containingName]
+
 	// Check return values against constraints
 	for _, constraint := range containingInfo.returns {
 		// For simplicity, check the first return value against constraints with variable "result"
 		// or any constraint (for single-value returns)
 		for i, result := range ret.Results {
 			if constraint.Variable == "result" || i == 0 {
-				// Pass nil for paramFacts and empty map for aliases as return statements don't propagate parameter constraints
-				checkResult := checkArgAgainstConstraintWithContext(pass, result, constraint, activeAssumes, activeLiterals, nil, activeReturnFacts, funcConstraints, nil, activeIfBranchFacts)
+				// Pass paramFacts so that returning a constrained parameter can satisfy return constraints
+				checkResult := checkArgAgainstConstraintWithContext(pass, result, constraint, activeAssumes, activeLiterals, nil, activeReturnFacts, funcConstraints, activeParamFacts, activeIfBranchFacts)
 				switch checkResult {
 				case violated:
 					pass.Reportf(ret.Pos(), "return violates constraint: %s (returning %s)",

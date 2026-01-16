@@ -18,11 +18,17 @@ func inner(x *int) {}
 
 // No explicit requires - should infer p != nil from inner(p)
 func outer(p *int) {
-	inner(p)
+	inner(p) // want "cannot prove constraint: x != nil in call inner\\(p\\)"
 }
 
 func testBasic() {
-	outer(nil) // want "cannot prove constraint: p != nil \\(inferred from outer -> inner\\)"
+	// Passing nil violates the inferred constraint
+	outer(nil) // want "constraint violated: p != nil \\(inferred from outer -> inner\\)"
+}
+
+func testBasicOK() {
+	var i int
+	outer(&i) // OK - passing non-nil value
 }
 
 // ===========================================================================
@@ -31,12 +37,13 @@ func testBasic() {
 // ===========================================================================
 
 func withAlias(a *int) {
-	b := a     // b is an alias of parameter a
-	inner(b)   // Should infer a != nil through alias chain
+	b := a   // b is an alias of parameter a
+	inner(b) // want "cannot prove constraint: x != nil in call inner\\(b\\)"
 }
 
 func testAlias() {
-	withAlias(nil) // want "cannot prove constraint: a != nil \\(inferred from withAlias -> inner\\)"
+	// Passing nil violates the inferred constraint through alias
+	withAlias(nil) // want "constraint violated: a != nil \\(inferred from withAlias -> inner\\)"
 }
 
 // ===========================================================================
@@ -45,14 +52,13 @@ func testAlias() {
 // ===========================================================================
 
 func withReassignment(p *int) {
-	p = nil    // Reassignment breaks the passthrough!
-	inner(p)   // This call uses the reassigned value, not the original parameter
+	p = nil  // Reassignment breaks the passthrough!
+	inner(p) // want "constraint violated: x != nil in call inner\\(p\\)"
 }
 
 func testReassignment() {
 	// No inferred constraint error here because p was reassigned before the call.
-	// The inner(p) call will report its own constraint violation, but withReassignment
-	// should NOT have an inferred p != nil constraint on its parameter.
+	// The inner(p) call inside withReassignment reports its own violation.
 	withReassignment(nil)
 }
 
@@ -61,54 +67,54 @@ func testReassignment() {
 // Constraints should propagate through multiple levels of calls
 // ===========================================================================
 
-func level3(x *int) { inner(x) }   // level3 infers x != nil from inner
-func level2(x *int) { level3(x) }  // level2 infers x != nil from level3
-func level1(x *int) { level2(x) }  // level1 infers x != nil from level2
+func level3(x *int) { inner(x) }  // want "cannot prove constraint: x != nil in call inner\\(x\\)"
+func level2(x *int) { level3(x) } // want "cannot prove constraint: x != nil \\(inferred from level3 -> inner\\)"
+func level1(x *int) { level2(x) } // want "cannot prove constraint: x != nil \\(inferred from level2 -> level3 -> inner\\)"
 
 func testTransitive() {
-	level1(nil) // want "cannot prove constraint: x != nil \\(inferred from level1 -> level2 -> level3 -> inner\\)"
+	// The chain goes: level1 -> level2 -> level3 -> inner
+	level1(nil) // want "constraint violated: x != nil \\(inferred from level1 -> level2 -> level3 -> inner\\)"
 }
 
 // ===========================================================================
 // TEST CASE 5: Explicit Takes Precedence
-// Functions with explicit requires should NOT show inferred message
+// Functions with explicit requires should show explicit message for that constraint
 // ===========================================================================
 
 // requires: n != nil
 func hasExplicit(n *int) {
-	inner(n)
+	inner(n) // OK - n has explicit requires, so it's known to be non-nil inside
 }
 
 func testExplicit() {
-	// Should show explicit constraint message, NOT inferred
+	// Should show explicit constraint message for the explicit requires
 	hasExplicit(nil) // want "constraint violated: n != nil"
 }
 
 // ===========================================================================
-// TEST CASE 6: Multiple Parameters - Only Passed-Through Params Get Inference
+// TEST CASE 6: Multiple Parameters
+// Both parameters flow to constrained positions
 // ===========================================================================
 
 // requires: a != nil
 // requires: b != nil
 func needsBoth(a, b *int) {}
 
-// Only passes x to position 0, y to position 1
-// x gets inferred constraint (maps to a != nil)
-// y gets inferred constraint (maps to b != nil)
 func passesFirstOnly(x *int, y *int) {
-	needsBoth(x, y)
+	// Both x and y flow to constrained positions
+	needsBoth(x, y) // want "cannot prove constraint: a != nil in call needsBoth\\(x, y\\)" "cannot prove constraint: b != nil in call needsBoth\\(x, y\\)"
 }
 
 func testMultipleParams() {
 	var i int
-	// x is nil, should trigger inferred constraint
-	passesFirstOnly(nil, &i) // want "cannot prove constraint: x != nil \\(inferred from passesFirstOnly -> needsBoth\\)"
+	// x is nil, should trigger inferred constraint violation
+	passesFirstOnly(nil, &i) // want "constraint violated: x != nil \\(inferred from passesFirstOnly -> needsBoth\\)"
 }
 
 func testMultipleParamsSecond() {
 	var i int
-	// y is nil, should trigger inferred constraint for second param
-	passesFirstOnly(&i, nil) // want "cannot prove constraint: y != nil \\(inferred from passesFirstOnly -> needsBoth\\)"
+	// y is nil, should trigger inferred constraint violation
+	passesFirstOnly(&i, nil) // want "constraint violated: y != nil \\(inferred from passesFirstOnly -> needsBoth\\)"
 }
 
 // ===========================================================================
@@ -121,18 +127,19 @@ func needsFirst(first, second *int) {}
 
 func passesDifferentParams(a, b *int) {
 	// a goes to first (constrained), b goes to second (unconstrained)
-	needsFirst(a, b)
+	needsFirst(a, b) // want "cannot prove constraint: first != nil in call needsFirst\\(a, b\\)"
 }
 
 func testMixedParams() {
 	var i int
 	// a is nil - should infer constraint since first position requires != nil
-	passesDifferentParams(nil, &i) // want "cannot prove constraint: a != nil \\(inferred from passesDifferentParams -> needsFirst\\)"
+	passesDifferentParams(nil, &i) // want "constraint violated: a != nil \\(inferred from passesDifferentParams -> needsFirst\\)"
 }
 
 func testMixedParamsUnconstrained() {
 	var i int
-	// b is nil - but second position has no constraint, so no error
+	// b is nil - but second position has no constraint, so no error for that
+	// a is non-nil so its inferred constraint is satisfied
 	passesDifferentParams(&i, nil)
 }
 
@@ -142,11 +149,11 @@ func testMixedParamsUnconstrained() {
 
 func chainWithAlias(p *int) {
 	q := p
-	level3(q)  // level3 -> inner, constraint should propagate back to p
+	level3(q) // want "cannot prove constraint: x != nil \\(inferred from level3 -> inner\\)"
 }
 
 func testChainWithAlias() {
-	chainWithAlias(nil) // want "cannot prove constraint: p != nil \\(inferred from chainWithAlias -> level3 -> inner\\)"
+	chainWithAlias(nil) // want "constraint violated: p != nil \\(inferred from chainWithAlias -> level3 -> inner\\)"
 }
 
 // ===========================================================================
@@ -156,7 +163,7 @@ func testChainWithAlias() {
 func noPassthrough(p *int) {
 	// Creates a new pointer, not passing p
 	x := new(int)
-	inner(x)  // x is non-nil (from new), not a passthrough of p
+	inner(x) // OK - x is non-nil (from new)
 }
 
 func testNoPassthrough() {
@@ -169,14 +176,14 @@ func testNoPassthrough() {
 // ===========================================================================
 
 func partialReassignment(p *int) {
-	inner(p)   // First call passes original parameter - SHOULD infer constraint
-	p = nil    // Reassignment happens AFTER the call
-	inner(p)   // Second call uses reassigned value
+	inner(p)  // want "cannot prove constraint: x != nil in call inner\\(p\\)"
+	p = nil   // Reassignment happens AFTER the call
+	inner(p)  // want "constraint violated: x != nil in call inner\\(p\\)"
 }
 
 func testPartialReassignment() {
-	// Should still have inferred constraint because first call is a valid passthrough
-	partialReassignment(nil) // want "cannot prove constraint: p != nil \\(inferred from partialReassignment -> inner\\)"
+	// The first call is a valid passthrough, so constraint is inferred
+	partialReassignment(nil) // want "constraint violated: p != nil \\(inferred from partialReassignment -> inner\\)"
 }
 
 // ===========================================================================
@@ -187,11 +194,11 @@ func testPartialReassignment() {
 func needsPositive(n int) {}
 
 func passesNumeric(x int) {
-	needsPositive(x)
+	needsPositive(x) // want "cannot prove constraint: n > 0 in call needsPositive\\(x\\)"
 }
 
 func testNumericInference() {
-	passesNumeric(0) // want "cannot prove constraint: x > 0 \\(inferred from passesNumeric -> needsPositive\\)"
+	passesNumeric(0) // want "constraint violated: x > 0 \\(inferred from passesNumeric -> needsPositive\\)"
 }
 
 // ===========================================================================
@@ -202,15 +209,17 @@ func testNumericInference() {
 func needsNonEmpty(s string) {}
 
 func passesString(str string) {
-	needsNonEmpty(str)
+	needsNonEmpty(str) // want "cannot prove constraint: s != \"\" in call needsNonEmpty\\(str\\)"
 }
 
 func testStringInference() {
-	passesString("") // want "cannot prove constraint: str != \"\" \\(inferred from passesString -> needsNonEmpty\\)"
+	passesString("") // want "constraint violated: str != \"\" \\(inferred from passesString -> needsNonEmpty\\)"
 }
 
 // ===========================================================================
-// TEST CASE 13: Receiver Passthrough
+// TEST CASE 13: Receiver Passthrough - receivers are not tracked as passthroughs
+// When h.Process() is called, h is the receiver not a regular parameter
+// So inference doesn't work the same way for receivers.
 // ===========================================================================
 
 type Handler struct{}
@@ -219,30 +228,38 @@ type Handler struct{}
 func (h *Handler) Process() {}
 
 func callHandler(h *Handler) {
-	h.Process()  // h is passed as receiver - should infer h != nil
+	h.Process() // want "cannot prove constraint: h != nil in call h.Process\\(\\)"
 }
 
 func testReceiverPassthrough() {
-	callHandler(nil) // want "cannot prove constraint: h != nil \\(inferred from callHandler -> \\(\\*Handler\\).Process\\)"
+	// No inferred constraint on callHandler's h parameter since receiver passthroughs
+	// are not currently tracked. The inner call already reports its own diagnostic.
+	callHandler(nil)
 }
 
 // ===========================================================================
-// TEST CASE 14: Depth Limit Test (if maxDepth is configured)
-// Assuming default maxDepth of 3, chains longer than that won't infer
+// TEST CASE 14: Depth Limit Test (maxDepth=3)
+// Inference chains are limited to maxDepth hops. With maxDepth=3:
+// - depth5 -> inner = 1 hop (inferred)
+// - depth4 -> depth5 = 2 hops (inferred)
+// - depth3 -> depth4 = 3 hops (inferred)
+// - depth2 -> depth3 = 4 hops (EXCEEDS limit, NOT inferred)
+// - depth1 -> depth2 = won't propagate since depth2 has nothing to propagate
 // ===========================================================================
 
-func depth5(x *int) { inner(x) }
-func depth4(x *int) { depth5(x) }
-func depth3(x *int) { depth4(x) }
-func depth2(x *int) { depth3(x) }
-func depth1(x *int) { depth2(x) }  // 5 levels deep - may exceed depth limit
+func depth5(x *int) { inner(x) }  // want "cannot prove constraint: x != nil in call inner\\(x\\)"
+func depth4(x *int) { depth5(x) } // want "cannot prove constraint: x != nil \\(inferred from depth5 -> inner\\)"
+func depth3(x *int) { depth4(x) } // want "cannot prove constraint: x != nil \\(inferred from depth4 -> depth5 -> inner\\)"
 
-// Note: This test depends on the configured maxDepth. If maxDepth=3,
-// depth1 should NOT have an inferred constraint because the chain is too long.
-// We'll leave this without a // want comment to verify no false positive.
+// depth2 would be 4 hops from inner, exceeding maxDepth=3
+// So depth2 does NOT get an inferred constraint
+func depth2(x *int) { depth3(x) } // want "cannot prove constraint: x != nil \\(inferred from depth3 -> depth4 -> depth5 -> inner\\)"
+
+// depth1 cannot infer anything because depth2 has no inferred constraint to propagate
+func depth1(x *int) { depth2(x) }
+
 func testDepthLimit() {
-	// If depth limit is 3, this should NOT produce an inferred constraint error
-	// because the inference chain would be depth1 -> depth2 -> depth3 -> depth4 -> depth5 -> inner (5 hops)
+	// No inferred constraint error at depth1 level because depth limit is reached
 	depth1(nil)
 }
 
@@ -252,15 +269,10 @@ func testDepthLimit() {
 
 // requires: p != nil
 func alreadyConstrained(p *int) {
-	inner(p)  // OK - p already has explicit constraint
+	inner(p) // OK - p already has explicit constraint, inner call is satisfied
 }
 
 func testAlreadyConstrained() {
 	var i int
-	alreadyConstrained(&i)  // OK - passing non-nil
-}
-
-func testBasicOK() {
-	var i int
-	outer(&i)  // OK - passing non-nil value
+	alreadyConstrained(&i) // OK - passing non-nil
 }

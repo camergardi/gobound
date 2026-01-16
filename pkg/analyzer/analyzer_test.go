@@ -132,3 +132,13 @@ func TestAnalyzerElseCheck(t *testing.T) {
 	testdata := analysistest.TestData()
 	analysistest.Run(t, testdata, analyzer.Analyzer, "elsecheck")
 }
+
+func TestAnalyzerParamPassthrough(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "parampassthrough")
+}
+
+func TestAnalyzerMethodChain(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "methodchain")
+}
