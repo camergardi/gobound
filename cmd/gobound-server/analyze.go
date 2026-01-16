@@ -31,10 +31,24 @@ type Diagnostic struct {
 	Level   string `json:"level"` // "error" or "warning"
 }
 
+// maxCodeSize is the maximum allowed code size (1MB).
+const maxCodeSize = 1 * 1024 * 1024
+
 // AnalyzeCode takes Go source code and returns diagnostics.
 // It creates a temporary directory, writes the code to a temp file,
 // runs the gobound analyzer, and returns the parsed diagnostics.
 func AnalyzeCode(code, filename string) ([]Diagnostic, error) {
+	// Security: limit code size
+	if len(code) > maxCodeSize {
+		return nil, fmt.Errorf("code exceeds maximum size of %d bytes", maxCodeSize)
+	}
+
+	// Security: sanitize filename to prevent path traversal
+	filename = filepath.Base(filename)
+	if filename == "" || filename == "." || filename == ".." {
+		filename = "main.go"
+	}
+
 	// Create context with timeout
 	ctx, cancel := context.WithTimeout(context.Background(), analysisTimeout)
 	defer cancel()
@@ -81,6 +95,7 @@ type analysisResult struct {
 // runAnalysis executes the gobound analyzer on the given directory.
 func runAnalysis(dir, filename string) ([]Diagnostic, error) {
 	// Load the package using go/packages
+	// Security: disable network access to prevent downloading dependencies
 	cfg := &packages.Config{
 		Mode: packages.NeedName |
 			packages.NeedFiles |
@@ -91,6 +106,10 @@ func runAnalysis(dir, filename string) ([]Diagnostic, error) {
 			packages.NeedSyntax |
 			packages.NeedTypesInfo,
 		Dir: dir,
+		Env: append(os.Environ(),
+			"GOPROXY=off",           // Disable module proxy
+			"GOFLAGS=-mod=readonly", // Don't modify go.mod
+		),
 	}
 
 	pkgs, err := packages.Load(cfg, ".")
