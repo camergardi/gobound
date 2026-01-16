@@ -79,6 +79,15 @@ type parameterFact struct {
 	constraint types.Constraint // The constraint from requires
 }
 
+// ifBranchFact tracks a fact that holds within a specific code range.
+// Used for if-statement conditions: inside `if x != nil { ... }`, x is known non-nil.
+type ifBranchFact struct {
+	varName    string           // Variable name: "x"
+	constraint types.Constraint // The constraint that holds
+	startPos   token.Pos        // Start of the range where fact holds
+	endPos     token.Pos        // End of the range where fact holds
+}
+
 // run executes the gobound analyzer on a package.
 //
 // requires: pass != nil
@@ -110,11 +119,14 @@ func run(pass *analysis.Pass) (interface{}, error) {
 	// Collect parameter facts from requires annotations
 	funcParameterFacts := collectParameterFacts(funcConstraints)
 
+	// Collect if-branch facts from if-statement conditions
+	funcIfBranchFacts := collectAllIfBranchFacts(pass, insp, funcConstraints)
+
 	// Check call sites
-	checkAllCallSites(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcParameterFacts)
+	checkAllCallSites(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcParameterFacts, funcIfBranchFacts)
 
 	// Check return statements
-	checkAllReturnStmts(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks)
+	checkAllReturnStmts(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcIfBranchFacts)
 
 	return nil, nil
 }
@@ -504,6 +516,181 @@ func collectParameterFacts(funcConstraints map[string]*funcInfo) map[string][]pa
 	return result
 }
 
+// extractConditionFact extracts a constraint from a binary comparison.
+// Returns variable name, operator, value, and success flag.
+// Handles: x != nil, x == nil, x > 0, x < 10, nil != x, etc.
+//
+// requires: pass != nil
+func extractConditionFact(cond ast.Expr, pass *analysis.Pass) (varName, op, value string, ok bool) {
+	binExpr, isBinary := cond.(*ast.BinaryExpr)
+	if !isBinary {
+		return "", "", "", false
+	}
+
+	// Try to get variable from left side first
+	if ident, isIdent := binExpr.X.(*ast.Ident); isIdent {
+		varName = ident.Name
+		// Get operator
+		switch binExpr.Op {
+		case token.NEQ:
+			op = "!="
+		case token.EQL:
+			op = "=="
+		case token.GTR:
+			op = ">"
+		case token.LSS:
+			op = "<"
+		case token.GEQ:
+			op = ">="
+		case token.LEQ:
+			op = "<="
+		default:
+			return "", "", "", false
+		}
+		// Get value from right side
+		value = formatExpr(pass, binExpr.Y)
+		return varName, op, value, true
+	}
+
+	// Check right side (handles cases like nil != x, 0 < x)
+	if ident, isIdent := binExpr.Y.(*ast.Ident); isIdent {
+		varName = ident.Name
+		// Get operator - need to flip for comparisons
+		switch binExpr.Op {
+		case token.NEQ:
+			op = "!="
+		case token.EQL:
+			op = "=="
+		case token.GTR:
+			op = "<" // flip: 5 > x means x < 5
+		case token.LSS:
+			op = ">" // flip: 5 < x means x > 5
+		case token.GEQ:
+			op = "<=" // flip
+		case token.LEQ:
+			op = ">=" // flip
+		default:
+			return "", "", "", false
+		}
+		// Get value from left side
+		value = formatExpr(pass, binExpr.X)
+		return varName, op, value, true
+	}
+
+	return "", "", "", false
+}
+
+// collectAllIfBranchFacts collects facts from if-statement conditions.
+// Inside `if x != nil { ... }`, the fact x != nil holds.
+// After `if x == nil { return }`, the fact x != nil holds for the rest of the function.
+//
+// requires: pass != nil
+// requires: insp != nil
+// returns: result != nil
+func collectAllIfBranchFacts(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo) map[string][]ifBranchFact {
+	result := make(map[string][]ifBranchFact)
+
+	funcFilter := []ast.Node{(*ast.FuncDecl)(nil)}
+	insp.Preorder(funcFilter, func(n ast.Node) {
+		fn := n.(*ast.FuncDecl)
+		if fn.Body == nil {
+			return
+		}
+		funcName := fn.Name.Name
+
+		// Walk function body looking for if statements
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			ifStmt, isIf := node.(*ast.IfStmt)
+			if !isIf {
+				return true
+			}
+
+			varName, op, value, ok := extractConditionFact(ifStmt.Cond, pass)
+			if !ok {
+				return true
+			}
+
+			// Create constraint from condition
+			constraint := types.Constraint{
+				Variable: varName,
+				Operator: op,
+				Value:    value,
+				Raw:      varName + " " + op + " " + value,
+			}
+
+			// Add fact for the if-body (true branch)
+			result[funcName] = append(result[funcName], ifBranchFact{
+				varName:    varName,
+				constraint: constraint,
+				startPos:   ifStmt.Body.Lbrace,
+				endPos:     ifStmt.Body.Rbrace,
+			})
+
+			// Handle early-return pattern: if x == nil { return/panic/continue/break }
+			// After such a block, x != nil is known for the rest of the function
+			if op == "==" && value == "nil" && isEarlyExit(ifStmt.Body) {
+				// After the if-block, the negation holds
+				negatedConstraint := types.Constraint{
+					Variable: varName,
+					Operator: "!=",
+					Value:    "nil",
+					Raw:      varName + " != nil",
+				}
+				result[funcName] = append(result[funcName], ifBranchFact{
+					varName:    varName,
+					constraint: negatedConstraint,
+					startPos:   ifStmt.End(),
+					endPos:     fn.Body.Rbrace,
+				})
+			}
+
+			// Handle inverted early-return pattern: if x != nil { return }
+			// After such a block, x == nil is known for the rest of the function
+			if op == "!=" && value == "nil" && isEarlyExit(ifStmt.Body) {
+				// After the if-block, the negation holds (x == nil)
+				negatedConstraint := types.Constraint{
+					Variable: varName,
+					Operator: "==",
+					Value:    "nil",
+					Raw:      varName + " == nil",
+				}
+				result[funcName] = append(result[funcName], ifBranchFact{
+					varName:    varName,
+					constraint: negatedConstraint,
+					startPos:   ifStmt.End(),
+					endPos:     fn.Body.Rbrace,
+				})
+			}
+
+			return true
+		})
+	})
+
+	return result
+}
+
+// isEarlyExit checks if a block always exits (return, panic, continue, break).
+func isEarlyExit(body *ast.BlockStmt) bool {
+	if body == nil || len(body.List) == 0 {
+		return false
+	}
+	lastStmt := body.List[len(body.List)-1]
+	switch stmt := lastStmt.(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.BranchStmt: // continue, break
+		return true
+	case *ast.ExprStmt:
+		// Check for panic()
+		if call, ok := stmt.X.(*ast.CallExpr); ok {
+			if ident, ok := call.Fun.(*ast.Ident); ok && ident.Name == "panic" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // isNilCheckCondition checks if an expression is `varName != nil`.
 // Returns the variable name and true if it matches the pattern.
 func isNilCheckCondition(cond ast.Expr) (string, bool) {
@@ -577,11 +764,11 @@ func hasExitStatement(body *ast.BlockStmt) bool {
 //
 // requires: pass != nil
 // requires: insp != nil
-func checkAllCallSites(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact) {
+func checkAllCallSites(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact, funcIfBranchFacts map[string][]ifBranchFact) {
 	callFilter := []ast.Node{(*ast.CallExpr)(nil)}
 	insp.Preorder(callFilter, func(n ast.Node) {
 		call := n.(*ast.CallExpr)
-		checkCallSite(pass, call, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcParameterFacts)
+		checkCallSite(pass, call, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcParameterFacts, funcIfBranchFacts)
 	})
 }
 
@@ -589,11 +776,11 @@ func checkAllCallSites(pass *analysis.Pass, insp *inspector.Inspector, funcConst
 //
 // requires: pass != nil
 // requires: insp != nil
-func checkAllReturnStmts(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck) {
+func checkAllReturnStmts(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcIfBranchFacts map[string][]ifBranchFact) {
 	returnFilter := []ast.Node{(*ast.ReturnStmt)(nil)}
 	insp.Preorder(returnFilter, func(n ast.Node) {
 		ret := n.(*ast.ReturnStmt)
-		checkReturnStmt(pass, ret, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks)
+		checkReturnStmt(pass, ret, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcIfBranchFacts)
 	})
 }
 
@@ -601,7 +788,7 @@ func checkAllReturnStmts(pass *analysis.Pass, insp *inspector.Inspector, funcCon
 //
 // requires: pass != nil
 // requires: call != nil
-func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact) {
+func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact, funcIfBranchFacts map[string][]ifBranchFact) {
 	// Get the function name being called
 	funcName := getFuncName(call.Fun)
 	if funcName == "" {
@@ -633,6 +820,9 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 	// Get parameter facts for the caller function
 	activeParamFacts := funcParameterFacts[callerFunc]
 
+	// Get if-branch facts that apply at this call position
+	activeIfBranchFacts := getActiveIfBranchFacts(pass, funcIfBranchFacts, callerFunc, call.Pos())
+
 	// Build call expression string for error messages
 	callExprStr := formatCallExpr(pass, funcName, call.Args)
 
@@ -647,7 +837,7 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 			// This is a receiver constraint - check the receiver expression
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 				receiverExpr := sel.X
-				result := checkArgAgainstConstraintWithContext(pass, receiverExpr, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, activeParamFacts)
+				result := checkArgAgainstConstraintWithContext(pass, receiverExpr, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, activeParamFacts, activeIfBranchFacts)
 
 				// Build a method call expression string: receiver.Method()
 				methodCallStr := formatExpr(pass, receiverExpr) + "." + funcName + "()"
@@ -684,7 +874,7 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 		}
 
 		arg := call.Args[paramIdx]
-		result := checkArgAgainstConstraintWithContext(pass, arg, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, activeParamFacts)
+		result := checkArgAgainstConstraintWithContext(pass, arg, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, activeParamFacts, activeIfBranchFacts)
 
 		switch result {
 		case violated:
@@ -793,14 +983,35 @@ func getActiveReturnFacts(funcReturnFacts map[string][]returnFact, funcName stri
 	return result
 }
 
+// getActiveIfBranchFacts returns if-branch facts that apply at a given position.
+// A fact applies if the position is within the fact's range (startPos to endPos).
+//
+// requires: pass != nil
+// returns: result != nil
+func getActiveIfBranchFacts(pass *analysis.Pass, funcIfBranchFacts map[string][]ifBranchFact, funcName string, pos token.Pos) []types.Constraint {
+	var result []types.Constraint
+	if funcName == "" {
+		return result
+	}
+
+	for _, fact := range funcIfBranchFacts[funcName] {
+		// Check if the position is within the fact's range
+		if pos > fact.startPos && pos < fact.endPos {
+			result = append(result, fact.constraint)
+		}
+	}
+
+	return result
+}
+
 // checkArgAgainstConstraintWithContext extends checkArgAgainstConstraint with additional context.
 // It considers literal assignments, return facts, error check facts, function return constraints,
-// and parameter facts from the caller's requires annotations.
-func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, constraint types.Constraint, assumes []types.Constraint, literals map[string]literalAssignment, returnFacts []types.Constraint, funcConstraints map[string]*funcInfo, paramFacts []parameterFact) checkResult {
+// parameter facts from the caller's requires annotations, and if-branch facts.
+func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, constraint types.Constraint, assumes []types.Constraint, literals map[string]literalAssignment, returnFacts []types.Constraint, funcConstraints map[string]*funcInfo, paramFacts []parameterFact, ifBranchFacts []types.Constraint) checkResult {
 	// Handle compound constraints with && (AND)
 	if constraint.Logic == "&&" {
 		for _, child := range constraint.Children {
-			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints, paramFacts)
+			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints, paramFacts, ifBranchFacts)
 			if result == violated {
 				return violated // If any child fails, overall fails
 			}
@@ -815,7 +1026,7 @@ func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, con
 	if constraint.Logic == "||" {
 		hasUnknown := false
 		for _, child := range constraint.Children {
-			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints, paramFacts)
+			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints, paramFacts, ifBranchFacts)
 			if result == satisfied {
 				return satisfied // If any child passes, overall passes
 			}
@@ -849,6 +1060,17 @@ func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, con
 	if ident, ok := arg.(*ast.Ident); ok {
 		for _, pf := range paramFacts {
 			if pf.paramName == ident.Name && constraintSatisfies(pf.constraint, constraint) {
+				return satisfied
+			}
+		}
+	}
+
+	// Check if-branch facts: if arg is an identifier and we're inside an if-branch
+	// that provides a fact about this variable, use it.
+	// e.g., inside `if x != nil { ... }`, x satisfies != nil constraints
+	if ident, ok := arg.(*ast.Ident); ok {
+		for _, fact := range ifBranchFacts {
+			if fact.Variable == ident.Name && constraintSatisfies(fact, constraint) {
 				return satisfied
 			}
 		}
@@ -1047,7 +1269,7 @@ func getActiveAssumes(funcAssumes map[string][]assumeInfo, funcName string, line
 //
 // requires: pass != nil
 // requires: ret != nil
-func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck) {
+func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcIfBranchFacts map[string][]ifBranchFact) {
 	if len(ret.Results) == 0 {
 		return
 	}
@@ -1077,6 +1299,9 @@ func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints m
 	// Get return facts that apply before this return
 	activeReturnFacts := getActiveReturnFacts(funcReturnFacts, containingName, retPos.Line, activeErrorChecks)
 
+	// Get if-branch facts that apply at this return position
+	activeIfBranchFacts := getActiveIfBranchFacts(pass, funcIfBranchFacts, containingName, ret.Pos())
+
 	// Check return values against constraints
 	for _, constraint := range containingInfo.returns {
 		// For simplicity, check the first return value against constraints with variable "result"
@@ -1084,7 +1309,7 @@ func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints m
 		for i, result := range ret.Results {
 			if constraint.Variable == "result" || i == 0 {
 				// Pass nil for paramFacts as return statements don't propagate parameter constraints
-				checkResult := checkArgAgainstConstraintWithContext(pass, result, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, nil)
+				checkResult := checkArgAgainstConstraintWithContext(pass, result, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, nil, activeIfBranchFacts)
 				switch checkResult {
 				case violated:
 					pass.Reportf(ret.Pos(), "return violates constraint: %s (returning %s)",

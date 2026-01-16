@@ -102,3 +102,8 @@ func TestAnalyzerParamFlow(t *testing.T) {
 	testdata := analysistest.TestData()
 	analysistest.Run(t, testdata, analyzer.Analyzer, "paramflow")
 }
+
+func TestAnalyzerIfBranch(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "ifbranch")
+}
