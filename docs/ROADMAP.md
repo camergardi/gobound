@@ -18,6 +18,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 2.5 | Type Assertion Tracking | ✅ Done |
 | 2.6 | Parameter Constraint Propagation | ✅ Done |
 | 2.7 | If-Branch Fact Propagation | ✅ Done |
+| 2.8 | Field/Selector Constraint Support | ⬜ TODO |
 | 3.1 | Standard Library Knowledge | ✅ Done |
 | 3.2 | Ensures (Post-conditions) | ⬜ TODO |
 | 3.3 | Cross-Package Constraints | ⬜ TODO |
@@ -30,7 +31,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 4.3 | Auto-Fix Suggestions | ✅ Done |
 | 4.4 | IDE Integration (via go/analysis) | ✅ Done |
 
-**Completed: 17/21 tasks (81%)**
+**Completed: 17/22 tasks (77%)**
 
 ---
 
@@ -705,6 +706,117 @@ func testIfNumeric(x int) {
     if x > 0 {
         needsPositive(x)  // want no error
     }
+}
+```
+
+---
+
+### Task 2.8: Field/Selector Constraint Support
+
+**Context:**
+When a function has constraints on struct fields (e.g., `c.User != nil`), those constraints should propagate to call sites that use those fields.
+
+**Current behavior:**
+```go
+// requires: c != nil
+// requires: c.User != nil
+func ProcessContainer(c *Container) {
+    SendEmail(c.User)  // WARNING: cannot prove u != nil
+}
+
+// requires: u != nil
+func SendEmail(u *User) {}
+```
+
+**Expected behavior:**
+```go
+// requires: c != nil
+// requires: c.User != nil
+func ProcessContainer(c *Container) {
+    SendEmail(c.User)  // PASS: c.User is constrained by requires
+}
+```
+
+**Implementation approach:**
+
+1. **Parser changes** (`pkg/parser/expr.go`):
+   - Recognize selector expressions in constraint variable position
+   - Parse `c.User` as `{Base: "c", Field: "User"}` or as string `"c.User"`
+
+2. **Constraint storage:**
+```go
+type Constraint struct {
+    Variable string  // Now can be "c.User" not just "c"
+    // ... existing fields
+}
+```
+
+3. **Fact tracking:**
+   - When function has `// requires: c.User != nil`, store as fact
+   - When checking call `SendEmail(c.User)`, match argument against facts
+
+4. **Argument resolution:**
+   - In `checkCallSite()`, when argument is `*ast.SelectorExpr`
+   - Build the full selector string (e.g., `"c.User"`)
+   - Look up in parameter facts
+
+**Scope for initial implementation:**
+- Single-level field access: `c.User` ✓
+- Nested field access: `c.User.Email` (defer to later)
+- Only for parameters with explicit constraints
+- Don't track field assignments (e.g., `c.User = x`)
+
+**Files to modify:**
+- `pkg/parser/expr.go` - Parse selector expressions in constraints
+- `pkg/analyzer/analyzer.go` - Extract selector arguments, match against facts
+
+**Acceptance criteria:**
+- [ ] `// requires: c.User != nil` parses correctly
+- [ ] `SendEmail(c.User)` passes when `c.User != nil` is constrained
+- [ ] Works with pointer fields: `c.Config != nil`
+- [ ] Works with value fields accessed by pointer: `c.Data.Buffer != nil`
+- [ ] Error message shows field path: "cannot prove c.User != nil"
+
+**Anti-patterns to avoid:**
+- Don't try to infer field constraints from struct definitions
+- Don't track field assignments initially (complex aliasing issues)
+- Don't handle method calls on fields initially (`c.User.String()`)
+- Start simple: direct field access in arguments only
+
+**Test cases to add:**
+```go
+// testdata/src/fieldconstraint/fieldconstraint.go
+
+type User struct {
+    Name string
+}
+
+type Container struct {
+    User *User
+    Data []byte
+}
+
+// requires: u != nil
+func SendEmail(u *User) {}
+
+// requires: c != nil
+// requires: c.User != nil
+func ProcessContainer(c *Container) {
+    SendEmail(c.User)  // want no error - c.User is constrained
+}
+
+// requires: c != nil
+func ProcessContainerUnconstrained(c *Container) {
+    SendEmail(c.User)  // want "cannot prove c.User != nil"
+}
+
+// requires: data != nil
+func ProcessData(data []byte) {}
+
+// requires: c != nil
+// requires: c.Data != nil
+func ProcessContainerData(c *Container) {
+    ProcessData(c.Data)  // want no error
 }
 ```
 
