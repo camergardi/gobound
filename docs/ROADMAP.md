@@ -18,7 +18,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 2.5 | Type Assertion Tracking | ✅ Done |
 | 2.6 | Parameter Constraint Propagation | ✅ Done |
 | 2.7 | If-Branch Fact Propagation | ✅ Done |
-| 3.1 | Standard Library Knowledge | ⬜ TODO |
+| 3.1 | Standard Library Knowledge | ✅ Done |
 | 3.2 | Ensures (Post-conditions) | ⬜ TODO |
 | 3.3 | Cross-Package Constraints | ⬜ TODO |
 | 4.1 | Bulk Ignore Directives | ✅ Done |
@@ -30,7 +30,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 4.3 | Auto-Fix Suggestions | ✅ Done |
 | 4.4 | IDE Integration (via go/analysis) | ✅ Done |
 
-**Completed: 16/21 tasks (76%)**
+**Completed: 17/21 tasks (81%)**
 
 ---
 
@@ -712,7 +712,7 @@ func testIfNumeric(x int) {
 
 ## Priority 3 Tasks (Advanced)
 
-### Task 3.1: Standard Library Knowledge
+### Task 3.1: Standard Library Knowledge ✅ DONE
 
 **Context:**
 Common stdlib functions have known behaviors that could be built-in.
@@ -725,12 +725,22 @@ Common stdlib functions have known behaviors that could be built-in.
 | `strings.Split` | Always returns non-nil slice |
 | `fmt.Sprintf` | Always returns non-empty string (unless format is "") |
 
-**Implementation approach:**
-1. Create `pkg/stdlib/facts.go` with built-in knowledge
-2. Load these facts when checking calls to stdlib functions
-3. Make it extensible for user-defined external constraints
+**Implementation:**
+Created `pkg/stdlib/facts.go` with built-in knowledge for 25+ stdlib functions:
+- `os.ReadFile`, `os.ReadDir`, `os.Open`, `os.Create`, `os.Stat`
+- `strings.Split`, `strings.Fields`, `strings.Join`, `strings.Replace`
+- `fmt.Sprintf`, `fmt.Sprint`, `fmt.Sprintln`, `fmt.Errorf`
+- `encoding/json.Marshal`, `encoding/json.Unmarshal`
+- `bytes.Split`, `bytes.Buffer.Bytes`, `bytes.Buffer.String`
+- `regexp.MustCompile`, `regexp.Compile`
+- `strconv.Itoa`, `strconv.Atoi`, `strconv.ParseInt`
+- `filepath.Join`, `filepath.Dir`, `filepath.Base`
 
-**This is a v3+ feature.**
+Features:
+- Conditional return facts (e.g., `data != nil when err == nil`)
+- Unconditional return facts (e.g., `strings.Split` always returns non-nil)
+- Query by full path (`os.ReadFile`) or parts (`os`, `ReadFile`)
+- Integrated into analyzer for automatic constraint propagation
 
 ---
 
@@ -871,7 +881,7 @@ Instead of a custom LSP server, IDE integration is achieved through the standard
    - ~~Task 4.4: IDE integration via go/analysis~~ ✅
 
 7. **v3.0 (Advanced):**
-   - Task 3.1: Stdlib knowledge
+   - ~~Task 3.1: Stdlib knowledge~~ ✅
    - Task 3.2: Ensures
    - Task 3.3: Cross-package
 
