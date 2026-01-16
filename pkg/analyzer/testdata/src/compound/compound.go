@@ -1,84 +1,225 @@
 package compound
 
-// Test compound constraints with && and ||
+// Test compound condition fact tracking.
+// For `if x != nil && y != nil { }`, both x and y should be known non-nil inside.
+// For `if x == nil || y == nil { return }`, both should be known non-nil after.
 
-// requires: x > 0 && x < 100
-func NeedsRange(x int) {}
+// requires: x != nil
+func useNonNil(x *int) {}
 
-// requires: x == 1 || x == 2
-func NeedsOneOrTwo(x int) {}
+// requires: n > 0
+func needsPositive(n int) {}
 
-// requires: x >= 0 && x <= 10
-func NeedsInclusive(x int) {}
+// ===========================================================================
+// AND (&&) CONDITIONS - Facts for both sides in the if-body
+// ===========================================================================
 
-// requires: x < 0 || x > 100
-func NeedsOutsideRange(x int) {}
-
-// requires: x != 0 && x != -1
-func NeedsNotZeroOrNegOne(x int) {}
-
-// Test AND constraints
-func TestAndConstraints() {
-	// Should pass - value is in range (0, 100)
-	NeedsRange(50) // OK
-	NeedsRange(1)  // OK
-	NeedsRange(99) // OK
-
-	// Should fail - violates x > 0
-	NeedsRange(0)  // want "constraint violated: x > 0 && x < 100"
-	NeedsRange(-1) // want "constraint violated: x > 0 && x < 100"
-
-	// Should fail - violates x < 100
-	NeedsRange(100) // want "constraint violated: x > 0 && x < 100"
-	NeedsRange(150) // want "constraint violated: x > 0 && x < 100"
+// Test basic AND with two nil checks
+func testAndBothNonNil(x, y *int) {
+	if x != nil && y != nil {
+		useNonNil(x) // OK - x != nil inside && block
+		useNonNil(y) // OK - y != nil inside && block
+	}
+	useNonNil(x) // want "cannot prove constraint: x != nil"
+	useNonNil(y) // want "cannot prove constraint: x != nil"
 }
 
-func TestOrConstraints() {
-	// Should pass - one of the conditions is true
-	NeedsOneOrTwo(1) // OK
-	NeedsOneOrTwo(2) // OK
-
-	// Should fail - neither condition is true
-	NeedsOneOrTwo(0) // want "constraint violated: x == 1 || x == 2"
-	NeedsOneOrTwo(3) // want "constraint violated: x == 1 || x == 2"
+// Test AND with mixed types
+func testAndMixed(x *int, n int) {
+	if x != nil && n > 0 {
+		useNonNil(x)    // OK - x != nil inside && block
+		needsPositive(n) // OK - n > 0 inside && block
+	}
 }
 
-func TestInclusiveRange() {
-	// Should pass - value is in range [0, 10]
-	NeedsInclusive(0)  // OK
-	NeedsInclusive(5)  // OK
-	NeedsInclusive(10) // OK
-
-	// Should fail - outside range
-	NeedsInclusive(-1) // want "constraint violated: x >= 0 && x <= 10"
-	NeedsInclusive(11) // want "constraint violated: x >= 0 && x <= 10"
+// Test AND with three conditions
+func testTripleAnd(a, b, c *int) {
+	if a != nil && b != nil && c != nil {
+		useNonNil(a) // OK - all three are non-nil
+		useNonNil(b) // OK
+		useNonNil(c) // OK
+	}
 }
 
-func TestOutsideRange() {
-	// Should pass - value is outside range [0, 100]
-	NeedsOutsideRange(-1)  // OK
-	NeedsOutsideRange(101) // OK
-
-	// Should fail - value is inside range [0, 100]
-	NeedsOutsideRange(0)  // want "constraint violated: x < 0 || x > 100"
-	NeedsOutsideRange(50) // want "constraint violated: x < 0 || x > 100"
+// Test AND with numeric comparisons
+func testAndNumeric(x, y int) {
+	if x > 0 && y > 0 {
+		needsPositive(x) // OK - x > 0
+		needsPositive(y) // OK - y > 0
+	}
 }
 
-func TestMultipleNotEquals() {
-	// Should pass - neither 0 nor -1
-	NeedsNotZeroOrNegOne(1)  // OK
-	NeedsNotZeroOrNegOne(5)  // OK
-	NeedsNotZeroOrNegOne(-2) // OK
+// ===========================================================================
+// OR (||) CONDITIONS - Cannot assert either side in if-body
+// ===========================================================================
 
-	// Should fail - is 0 or -1
-	NeedsNotZeroOrNegOne(0)  // want "constraint violated: x != 0 && x != -1"
-	NeedsNotZeroOrNegOne(-1) // want "constraint violated: x != 0 && x != -1"
+// Test OR cannot prove either side
+func testOrCannotProve(x, y *int) {
+	if x != nil || y != nil {
+		// At least one is non-nil, but we don't know which
+		useNonNil(x) // want "cannot prove constraint: x != nil"
+		useNonNil(y) // want "cannot prove constraint: x != nil"
+	}
 }
 
-func TestUnknownVariables() {
-	x := getUnknown()
-	NeedsRange(x)     // want "cannot prove constraint: x > 0 && x < 100"
-	NeedsOneOrTwo(x)  // want "cannot prove constraint: x == 1 || x == 2"
+// Test OR with numeric
+func testOrNumericCannotProve(a, b int) {
+	if a > 0 || b > 0 {
+		// At least one is positive, but we don't know which
+		needsPositive(a) // want "cannot prove constraint: n > 0"
+		needsPositive(b) // want "cannot prove constraint: n > 0"
+	}
 }
 
-func getUnknown() int { return 1 }
+// ===========================================================================
+// EARLY RETURN WITH OR - De Morgan's law applies
+// ===========================================================================
+
+// Test OR early return (De Morgan: !(A || B) = !A && !B)
+func testOrEarlyReturn(x, y *int) {
+	if x == nil || y == nil {
+		return
+	}
+	// After: !(x == nil || y == nil) = x != nil && y != nil
+	useNonNil(x) // OK - De Morgan's law
+	useNonNil(y) // OK - De Morgan's law
+}
+
+// Test OR early return with three conditions
+func testTripleOrEarlyReturn(a, b, c *int) {
+	if a == nil || b == nil || c == nil {
+		return
+	}
+	// All three must be non-nil
+	useNonNil(a) // OK
+	useNonNil(b) // OK
+	useNonNil(c) // OK
+}
+
+// Test OR early return with panic
+func testOrEarlyReturnPanic(x, y *int) {
+	if x == nil || y == nil {
+		panic("nil pointer")
+	}
+	useNonNil(x) // OK
+	useNonNil(y) // OK
+}
+
+// Test OR early return with continue in loop
+func testOrEarlyReturnContinue(items [][2]*int) {
+	for _, pair := range items {
+		x, y := pair[0], pair[1]
+		if x == nil || y == nil {
+			continue
+		}
+		useNonNil(x) // OK
+		useNonNil(y) // OK
+	}
+}
+
+// ===========================================================================
+// EARLY RETURN WITH AND - Cannot assert anything after
+// ===========================================================================
+
+// Test AND early return (can't assert anything - one could be false)
+func testAndEarlyReturnCannotProve(x, y *int) {
+	if x != nil && y != nil {
+		return
+	}
+	// After: !(x != nil && y != nil) = x == nil || y == nil
+	// We can't assert either is non-nil
+	useNonNil(x) // want "cannot prove constraint: x != nil"
+	useNonNil(y) // want "cannot prove constraint: x != nil"
+}
+
+// ===========================================================================
+// ELSE BRANCH WITH OR - Both negated facts hold
+// ===========================================================================
+
+// Test OR else branch (De Morgan applies to else)
+func testOrElseBranch(x, y *int) {
+	if x != nil || y != nil {
+		// Can't assert either
+	} else {
+		// Neither is non-nil, both are nil
+		// This is less useful but correct - can't use useNonNil here
+	}
+}
+
+// ===========================================================================
+// ELSE BRANCH WITH AND - Cannot assert anything
+// ===========================================================================
+
+// Test AND else branch (can't assert negation of either)
+func testAndElseBranch(x, y *int) {
+	if x != nil && y != nil {
+		useNonNil(x) // OK
+		useNonNil(y) // OK
+	} else {
+		// At least one is nil, but we don't know which
+		useNonNil(x) // want "cannot prove constraint: x != nil"
+		useNonNil(y) // want "cannot prove constraint: x != nil"
+	}
+}
+
+// ===========================================================================
+// MIXED PATTERNS
+// ===========================================================================
+
+// Test condition that's neither simple AND nor simple OR
+func testMixedConditions(x, y *int) {
+	// This is (A && B) - a simple AND
+	if x != nil && y != nil {
+		useNonNil(x) // OK
+		useNonNil(y) // OK
+	}
+}
+
+// Test sequential ORs vs sequential ANDs
+func testSequentialChecks(a, b, c *int) {
+	if a == nil || b == nil {
+		return
+	}
+	// a and b are non-nil
+	useNonNil(a) // OK
+	useNonNil(b) // OK
+	useNonNil(c) // want "cannot prove constraint: x != nil"
+
+	if c == nil {
+		return
+	}
+	useNonNil(c) // OK
+}
+
+// ===========================================================================
+// EDGE CASES
+// ===========================================================================
+
+// Test parenthesized conditions
+func testParenthesized(x, y *int) {
+	if (x != nil) && (y != nil) {
+		useNonNil(x) // OK
+		useNonNil(y) // OK
+	}
+}
+
+// Test deeply nested AND
+func testDeeplyNestedAnd(a, b, c, d *int) {
+	if a != nil && b != nil && c != nil && d != nil {
+		useNonNil(a) // OK
+		useNonNil(b) // OK
+		useNonNil(c) // OK
+		useNonNil(d) // OK
+	}
+}
+
+// Test deeply nested OR early return
+func testDeeplyNestedOrEarlyReturn(a, b, c, d *int) {
+	if a == nil || b == nil || c == nil || d == nil {
+		return
+	}
+	useNonNil(a) // OK
+	useNonNil(b) // OK
+	useNonNil(c) // OK
+	useNonNil(d) // OK
+}

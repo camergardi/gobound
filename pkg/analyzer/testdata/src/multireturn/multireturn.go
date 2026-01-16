@@ -48,7 +48,7 @@ func MultipleReturnPaths(x int) (result int) {
 	if x < 0 {
 		return 0 // OK
 	}
-	return x // want "cannot prove return constraint: result >= 0"
+	return x // OK - after early return, x >= 0 is known
 }
 
 // === CALLING FUNCTIONS WITH MULTIPLE RETURNS ===

@@ -438,18 +438,17 @@ func testBooleanCheck(x *int) {
 
 func testAndConditionBothNonNil(x, y *int) {
 	if x != nil && y != nil {
-		// Both x and y are known non-nil (would require && handling)
-		// Currently we don't parse compound conditions, so this warns
-		useNonNil(x) // want "cannot prove constraint: x != nil"
-		useNonNil(y) // want "cannot prove constraint: x != nil"
+		// Both x and y are known non-nil (compound && handling)
+		useNonNil(x) // OK - x != nil from && condition
+		useNonNil(y) // OK - y != nil from && condition
 	}
 }
 
 func testAndConditionMixed(x *int, n int) {
 	if x != nil && n > 0 {
-		// x is non-nil and n > 0 (would require && handling)
-		useNonNil(x)    // want "cannot prove constraint: x != nil"
-		needsPositive(n) // want "cannot prove constraint: x > 0"
+		// x is non-nil and n > 0 (compound && handling)
+		useNonNil(x)    // OK - x != nil from && condition
+		needsPositive(n) // OK - n > 0 from && condition
 	}
 }
 

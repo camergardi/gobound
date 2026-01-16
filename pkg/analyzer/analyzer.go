@@ -816,6 +816,86 @@ func negateOperator(op string) string {
 	return ""
 }
 
+// conditionFactPart represents a single fact extracted from a condition.
+type conditionFactPart struct {
+	varName string
+	op      string
+	value   string
+}
+
+// extractConditionFacts extracts all constraints from a condition expression.
+// For simple conditions (x != nil), returns a single fact.
+// For AND conditions (x != nil && y != nil), returns facts for both sides.
+// For OR conditions (x != nil || y != nil), returns empty (can't assert either individually).
+//
+// requires: pass != nil
+func extractConditionFacts(cond ast.Expr, pass *analysis.Pass) []conditionFactPart {
+	// Unwrap parentheses
+	if parenExpr, ok := cond.(*ast.ParenExpr); ok {
+		return extractConditionFacts(parenExpr.X, pass)
+	}
+
+	// Handle AND (&&) - both conditions are true inside the if-body
+	if binExpr, ok := cond.(*ast.BinaryExpr); ok && binExpr.Op == token.LAND {
+		leftFacts := extractConditionFacts(binExpr.X, pass)
+		rightFacts := extractConditionFacts(binExpr.Y, pass)
+		return append(leftFacts, rightFacts...)
+	}
+
+	// Handle OR (||) - can't assert either side individually in the if-body
+	if binExpr, ok := cond.(*ast.BinaryExpr); ok && binExpr.Op == token.LOR {
+		return nil
+	}
+
+	// Handle simple condition
+	varName, op, value, ok := extractConditionFact(cond, pass)
+	if !ok {
+		return nil
+	}
+
+	return []conditionFactPart{{varName: varName, op: op, value: value}}
+}
+
+// extractNegatedConditionFacts returns the negation of a condition using De Morgan's laws.
+// For A && B, negation is !A || !B (can't assert either)
+// For A || B, negation is !A && !B (both must be false)
+// This is used for early-return patterns: `if A || B { return }` means !A && !B holds after.
+//
+// requires: pass != nil
+func extractNegatedConditionFacts(cond ast.Expr, pass *analysis.Pass) []conditionFactPart {
+	// Unwrap parentheses
+	if parenExpr, ok := cond.(*ast.ParenExpr); ok {
+		return extractNegatedConditionFacts(parenExpr.X, pass)
+	}
+
+	// Handle OR (||) - negation is AND of negated conditions (De Morgan)
+	// !(A || B) = !A && !B
+	if binExpr, ok := cond.(*ast.BinaryExpr); ok && binExpr.Op == token.LOR {
+		leftFacts := extractNegatedConditionFacts(binExpr.X, pass)
+		rightFacts := extractNegatedConditionFacts(binExpr.Y, pass)
+		return append(leftFacts, rightFacts...)
+	}
+
+	// Handle AND (&&) - negation is OR (can't assert either)
+	// !(A && B) = !A || !B
+	if binExpr, ok := cond.(*ast.BinaryExpr); ok && binExpr.Op == token.LAND {
+		return nil
+	}
+
+	// Handle simple condition - negate it
+	varName, op, value, ok := extractConditionFact(cond, pass)
+	if !ok {
+		return nil
+	}
+
+	negatedOp := negateOperator(op)
+	if negatedOp == "" {
+		return nil
+	}
+
+	return []conditionFactPart{{varName: varName, op: negatedOp, value: value}}
+}
+
 // collectAllIfBranchFacts collects facts from if-statement conditions.
 // Inside `if x != nil { ... }`, the fact x != nil holds.
 // After `if x == nil { return }`, the fact x != nil holds for the rest of the function.
@@ -1047,84 +1127,67 @@ func collectAllIfBranchFacts(pass *analysis.Pass, insp *inspector.Inspector, fun
 				}
 			}
 
-			varName, op, value, ok := extractConditionFact(ifStmt.Cond, pass)
-			if !ok {
-				return true
+			// Extract all facts from the condition (handles && compound conditions)
+			facts := extractConditionFacts(ifStmt.Cond, pass)
+
+			// Add facts for the if-body (true branch)
+			for _, fact := range facts {
+				constraint := types.Constraint{
+					Variable: fact.varName,
+					Operator: fact.op,
+					Value:    fact.value,
+					Raw:      fact.varName + " " + fact.op + " " + fact.value,
+				}
+				result[funcName] = append(result[funcName], ifBranchFact{
+					varName:    fact.varName,
+					constraint: constraint,
+					startPos:   ifStmt.Body.Lbrace,
+					endPos:     ifStmt.Body.Rbrace,
+				})
 			}
 
-			// Create constraint from condition
-			constraint := types.Constraint{
-				Variable: varName,
-				Operator: op,
-				Value:    value,
-				Raw:      varName + " " + op + " " + value,
-			}
-
-			// Add fact for the if-body (true branch)
-			result[funcName] = append(result[funcName], ifBranchFact{
-				varName:    varName,
-				constraint: constraint,
-				startPos:   ifStmt.Body.Lbrace,
-				endPos:     ifStmt.Body.Rbrace,
-			})
-
-			// Add fact for the else branch (negated constraint)
+			// Add facts for the else branch (negated constraints)
+			// For simple conditions and && conditions, we can negate each part
+			// For || conditions, the else branch gets all negated facts (De Morgan)
 			if ifStmt.Else != nil {
-				negatedOp := negateOperator(op)
-				if negatedOp != "" {
-					negatedConstraint := types.Constraint{
-						Variable: varName,
-						Operator: negatedOp,
-						Value:    value,
-						Raw:      varName + " " + negatedOp + " " + value,
-					}
-					// Handle else block
-					if elseBlock, ok := ifStmt.Else.(*ast.BlockStmt); ok {
+				if elseBlock, ok := ifStmt.Else.(*ast.BlockStmt); ok {
+					negatedFacts := extractNegatedConditionFacts(ifStmt.Cond, pass)
+					for _, fact := range negatedFacts {
+						constraint := types.Constraint{
+							Variable: fact.varName,
+							Operator: fact.op,
+							Value:    fact.value,
+							Raw:      fact.varName + " " + fact.op + " " + fact.value,
+						}
 						result[funcName] = append(result[funcName], ifBranchFact{
-							varName:    varName,
-							constraint: negatedConstraint,
+							varName:    fact.varName,
+							constraint: constraint,
 							startPos:   elseBlock.Lbrace,
 							endPos:     elseBlock.Rbrace,
 						})
 					}
-					// Handle else-if chain (the else-if condition will be handled in its own iteration)
 				}
 			}
 
-			// Handle early-return pattern: if x == nil { return/panic/continue/break }
-			// After such a block, x != nil is known for the rest of the function
-			if op == "==" && value == "nil" && isEarlyExit(ifStmt.Body) {
-				// After the if-block, the negation holds
-				negatedConstraint := types.Constraint{
-					Variable: varName,
-					Operator: "!=",
-					Value:    "nil",
-					Raw:      varName + " != nil",
+			// Handle early-return pattern with compound conditions
+			// For `if A || B { return }`, after the block !A && !B holds (De Morgan)
+			// For `if A && B { return }`, we can't assert anything (one could be false)
+			if isEarlyExit(ifStmt.Body) {
+				negatedFacts := extractNegatedConditionFacts(ifStmt.Cond, pass)
+				for _, fact := range negatedFacts {
+					constraint := types.Constraint{
+						Variable: fact.varName,
+						Operator: fact.op,
+						Value:    fact.value,
+						Raw:      fact.varName + " " + fact.op + " " + fact.value,
+					}
+					result[funcName] = append(result[funcName], ifBranchFact{
+						varName:    fact.varName,
+						constraint: constraint,
+						startPos:   ifStmt.End(),
+						endPos:     fn.Body.Rbrace,
+					})
 				}
-				result[funcName] = append(result[funcName], ifBranchFact{
-					varName:    varName,
-					constraint: negatedConstraint,
-					startPos:   ifStmt.End(),
-					endPos:     fn.Body.Rbrace,
-				})
-			}
-
-			// Handle inverted early-return pattern: if x != nil { return }
-			// After such a block, x == nil is known for the rest of the function
-			if op == "!=" && value == "nil" && isEarlyExit(ifStmt.Body) {
-				// After the if-block, the negation holds (x == nil)
-				negatedConstraint := types.Constraint{
-					Variable: varName,
-					Operator: "==",
-					Value:    "nil",
-					Raw:      varName + " == nil",
-				}
-				result[funcName] = append(result[funcName], ifBranchFact{
-					varName:    varName,
-					constraint: negatedConstraint,
-					startPos:   ifStmt.End(),
-					endPos:     fn.Body.Rbrace,
-				})
 			}
 
 			return true
