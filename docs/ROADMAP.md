@@ -14,8 +14,8 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 2.1 | Assignment Tracking | ✅ Done |
 | 2.2 | Method Receiver Nil Checks | ✅ Done |
 | 2.3 | `len()` Constraint Verification | ✅ Done |
-| 2.4 | Map Existence Checks | ⬜ TODO |
-| 2.5 | Type Assertion Tracking | ⬜ TODO |
+| 2.4 | Map Existence Checks | ✅ Done |
+| 2.5 | Type Assertion Tracking | ✅ Done |
 | 2.6 | Parameter Constraint Propagation | ✅ Done |
 | 2.7 | If-Branch Fact Propagation | ✅ Done |
 | 3.1 | Standard Library Knowledge | ⬜ TODO |
@@ -30,7 +30,7 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 4.3 | Auto-Fix Suggestions | ✅ Done |
 | 4.4 | IDE Integration (via go/analysis) | ✅ Done |
 
-**Completed: 14/21 tasks (67%)**
+**Completed: 16/21 tasks (76%)**
 
 ---
 
