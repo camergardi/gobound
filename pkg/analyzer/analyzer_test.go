@@ -97,3 +97,8 @@ func TestAnalyzerEdgeCases(t *testing.T) {
 	testdata := analysistest.TestData()
 	analysistest.Run(t, testdata, analyzer.Analyzer, "edgecases")
 }
+
+func TestAnalyzerParamFlow(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "paramflow")
+}

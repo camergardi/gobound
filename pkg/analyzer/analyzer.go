@@ -71,6 +71,14 @@ type errorCheck struct {
 	afterLine int    // Line after which varName == nil is known (after the closing brace)
 }
 
+// parameterFact tracks a constraint on a function parameter.
+// Used to propagate requires constraints: if outer() requires x != nil,
+// then uses of x inside outer() satisfy != nil checks.
+type parameterFact struct {
+	paramName  string           // Parameter name: "x"
+	constraint types.Constraint // The constraint from requires
+}
+
 // run executes the gobound analyzer on a package.
 //
 // requires: pass != nil
@@ -99,8 +107,11 @@ func run(pass *analysis.Pass) (interface{}, error) {
 	// Collect error check patterns (for error-path awareness)
 	funcErrorChecks := collectAllErrorChecks(pass, insp, funcConstraints)
 
+	// Collect parameter facts from requires annotations
+	funcParameterFacts := collectParameterFacts(funcConstraints)
+
 	// Check call sites
-	checkAllCallSites(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks)
+	checkAllCallSites(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcParameterFacts)
 
 	// Check return statements
 	checkAllReturnStmts(pass, insp, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks)
@@ -460,6 +471,39 @@ func collectAllErrorChecks(pass *analysis.Pass, insp *inspector.Inspector, funcC
 	return result
 }
 
+// collectParameterFacts extracts parameter constraints from requires annotations.
+// For each function with requires: paramName op value, we record that paramName
+// satisfies that constraint within the function body.
+//
+// requires: funcConstraints != nil
+// returns: result != nil
+func collectParameterFacts(funcConstraints map[string]*funcInfo) map[string][]parameterFact {
+	result := make(map[string][]parameterFact)
+
+	for funcName, info := range funcConstraints {
+		for _, req := range info.requires {
+			// Check if the constraint variable matches a parameter name
+			for _, paramName := range info.paramNames {
+				if req.Variable == paramName {
+					result[funcName] = append(result[funcName], parameterFact{
+						paramName:  paramName,
+						constraint: req,
+					})
+				}
+			}
+			// Also check receiver for methods
+			if info.receiverName != "" && req.Variable == info.receiverName {
+				result[funcName] = append(result[funcName], parameterFact{
+					paramName:  info.receiverName,
+					constraint: req,
+				})
+			}
+		}
+	}
+
+	return result
+}
+
 // isNilCheckCondition checks if an expression is `varName != nil`.
 // Returns the variable name and true if it matches the pattern.
 func isNilCheckCondition(cond ast.Expr) (string, bool) {
@@ -533,11 +577,11 @@ func hasExitStatement(body *ast.BlockStmt) bool {
 //
 // requires: pass != nil
 // requires: insp != nil
-func checkAllCallSites(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck) {
+func checkAllCallSites(pass *analysis.Pass, insp *inspector.Inspector, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact) {
 	callFilter := []ast.Node{(*ast.CallExpr)(nil)}
 	insp.Preorder(callFilter, func(n ast.Node) {
 		call := n.(*ast.CallExpr)
-		checkCallSite(pass, call, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks)
+		checkCallSite(pass, call, funcConstraints, funcAssumes, funcLiteralAssignments, funcReturnFacts, funcErrorChecks, funcParameterFacts)
 	})
 }
 
@@ -557,7 +601,7 @@ func checkAllReturnStmts(pass *analysis.Pass, insp *inspector.Inspector, funcCon
 //
 // requires: pass != nil
 // requires: call != nil
-func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck) {
+func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[string]*funcInfo, funcAssumes map[string][]assumeInfo, funcLiteralAssignments map[string][]literalAssignment, funcReturnFacts map[string][]returnFact, funcErrorChecks map[string][]errorCheck, funcParameterFacts map[string][]parameterFact) {
 	// Get the function name being called
 	funcName := getFuncName(call.Fun)
 	if funcName == "" {
@@ -586,6 +630,9 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 	// Get return facts that apply before this call line, considering error checks for conditions
 	activeReturnFacts := getActiveReturnFacts(funcReturnFacts, callerFunc, callPos.Line, activeErrorChecks)
 
+	// Get parameter facts for the caller function
+	activeParamFacts := funcParameterFacts[callerFunc]
+
 	// Build call expression string for error messages
 	callExprStr := formatCallExpr(pass, funcName, call.Args)
 
@@ -600,7 +647,7 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 			// This is a receiver constraint - check the receiver expression
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 				receiverExpr := sel.X
-				result := checkArgAgainstConstraintWithContext(pass, receiverExpr, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints)
+				result := checkArgAgainstConstraintWithContext(pass, receiverExpr, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, activeParamFacts)
 
 				// Build a method call expression string: receiver.Method()
 				methodCallStr := formatExpr(pass, receiverExpr) + "." + funcName + "()"
@@ -637,7 +684,7 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 		}
 
 		arg := call.Args[paramIdx]
-		result := checkArgAgainstConstraintWithContext(pass, arg, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints)
+		result := checkArgAgainstConstraintWithContext(pass, arg, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, activeParamFacts)
 
 		switch result {
 		case violated:
@@ -747,12 +794,13 @@ func getActiveReturnFacts(funcReturnFacts map[string][]returnFact, funcName stri
 }
 
 // checkArgAgainstConstraintWithContext extends checkArgAgainstConstraint with additional context.
-// It considers literal assignments, return facts, error check facts, and function return constraints.
-func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, constraint types.Constraint, assumes []types.Constraint, literals map[string]literalAssignment, returnFacts []types.Constraint, funcConstraints map[string]*funcInfo) checkResult {
+// It considers literal assignments, return facts, error check facts, function return constraints,
+// and parameter facts from the caller's requires annotations.
+func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, constraint types.Constraint, assumes []types.Constraint, literals map[string]literalAssignment, returnFacts []types.Constraint, funcConstraints map[string]*funcInfo, paramFacts []parameterFact) checkResult {
 	// Handle compound constraints with && (AND)
 	if constraint.Logic == "&&" {
 		for _, child := range constraint.Children {
-			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints)
+			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints, paramFacts)
 			if result == violated {
 				return violated // If any child fails, overall fails
 			}
@@ -767,7 +815,7 @@ func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, con
 	if constraint.Logic == "||" {
 		hasUnknown := false
 		for _, child := range constraint.Children {
-			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints)
+			result := checkArgAgainstConstraintWithContext(pass, arg, child, assumes, literals, returnFacts, funcConstraints, paramFacts)
 			if result == satisfied {
 				return satisfied // If any child passes, overall passes
 			}
@@ -792,6 +840,17 @@ func checkArgAgainstConstraintWithContext(pass *analysis.Pass, arg ast.Expr, con
 	for _, fact := range returnFacts {
 		if assumeSatisfiesConstraint(fact, constraint, arg) {
 			return satisfied
+		}
+	}
+
+	// Check parameter facts: if arg is an identifier matching a parameter with a constraint
+	// that satisfies the required constraint, we're good.
+	// e.g., outer(x *int) has "requires: x != nil", and calls inner(x) which also requires != nil
+	if ident, ok := arg.(*ast.Ident); ok {
+		for _, pf := range paramFacts {
+			if pf.paramName == ident.Name && constraintSatisfies(pf.constraint, constraint) {
+				return satisfied
+			}
 		}
 	}
 
@@ -1024,7 +1083,8 @@ func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints m
 		// or any constraint (for single-value returns)
 		for i, result := range ret.Results {
 			if constraint.Variable == "result" || i == 0 {
-				checkResult := checkArgAgainstConstraintWithContext(pass, result, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints)
+				// Pass nil for paramFacts as return statements don't propagate parameter constraints
+				checkResult := checkArgAgainstConstraintWithContext(pass, result, constraint, activeAssumes, activeLiterals, activeReturnFacts, funcConstraints, nil)
 				switch checkResult {
 				case violated:
 					pass.Reportf(ret.Pos(), "return violates constraint: %s (returning %s)",

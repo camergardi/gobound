@@ -392,3 +392,73 @@ func ParseIgnoreDirectives(filename string, src []byte) ([]IgnoreDirective, erro
 
 	return directives, nil
 }
+
+// BuildIgnoreMap creates an IgnoreMap from parsed ignore directives.
+// It processes the directives to compute ranges for ignore-next and ignore-block,
+// and tracks file-level ignores.
+//
+// requires: len(directives) >= 0
+// returns: m != nil
+func BuildIgnoreMap(directives []IgnoreDirective) *IgnoreMap {
+	m := NewIgnoreMap()
+
+	// Track block starts by file for matching with ends
+	blockStarts := make(map[string][]int) // file -> list of start line numbers (stack)
+
+	for _, d := range directives {
+		switch d.Kind {
+		case "file":
+			m.AddFileIgnore(d.File)
+
+		case "next":
+			// ignore-next N: ignore lines [d.Line+1, d.Line+N]
+			if d.N > 0 {
+				m.AddRangeIgnore(RangeIgnore{
+					File:      d.File,
+					StartLine: d.Line + 1,
+					EndLine:   d.Line + d.N,
+				})
+			}
+
+		case "block-start":
+			// Push the start line onto the stack for this file
+			blockStarts[d.File] = append(blockStarts[d.File], d.Line)
+
+		case "block-end":
+			// Pop the most recent start line and create a range
+			if starts := blockStarts[d.File]; len(starts) > 0 {
+				startLine := starts[len(starts)-1]
+				blockStarts[d.File] = starts[:len(starts)-1]
+				m.AddRangeIgnore(RangeIgnore{
+					File:      d.File,
+					StartLine: startLine,
+					EndLine:   d.Line,
+				})
+			}
+			// If no matching start, ignore the end directive (graceful handling)
+
+		case "all", "uncertain", "":
+			// Per-line ignore directives - add to the map
+			m.Add(d)
+		}
+	}
+
+	// Handle any unclosed blocks by ignoring to end of file (graceful handling)
+	// In practice, we just leave them - the block-start is recorded but has no range
+
+	return m
+}
+
+// ParseAndBuildIgnoreMap is a convenience function that parses ignore directives
+// from source code and builds an IgnoreMap in one call.
+//
+// requires: filename != ""
+// requires: src != nil
+// returns: m != nil (even on parse error, returns empty map)
+func ParseAndBuildIgnoreMap(filename string, src []byte) (*IgnoreMap, error) {
+	directives, err := ParseIgnoreDirectives(filename, src)
+	if err != nil {
+		return NewIgnoreMap(), err
+	}
+	return BuildIgnoreMap(directives), nil
+}
