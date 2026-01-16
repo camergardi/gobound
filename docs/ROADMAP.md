@@ -16,15 +16,21 @@ This document contains the complete roadmap for gobound improvements discovered 
 | 2.3 | `len()` Constraint Verification | ✅ Done |
 | 2.4 | Map Existence Checks | ⬜ TODO |
 | 2.5 | Type Assertion Tracking | ⬜ TODO |
+| 2.6 | Parameter Constraint Propagation | ⬜ TODO |
+| 2.7 | If-Branch Fact Propagation | ⬜ TODO |
 | 3.1 | Standard Library Knowledge | ⬜ TODO |
 | 3.2 | Ensures (Post-conditions) | ⬜ TODO |
 | 3.3 | Cross-Package Constraints | ⬜ TODO |
 | 4.1 | Bulk Ignore Directives | ⬜ TODO |
+| 5.1 | Control Flow Graph (CFG) Construction | ⬜ TODO |
+| 5.2 | SSA-Based Fact Tracking | ⬜ TODO |
+| 5.3 | Inter-Procedural Analysis | ⬜ TODO |
+| 5.4 | Loop Invariant Detection | ⬜ TODO |
 | 4.2 | Better Error Messages with Call Chain | ✅ Done |
 | 4.3 | Auto-Fix Suggestions | ✅ Done |
 | 4.4 | IDE Integration (via go/analysis) | ✅ Done |
 
-**Completed: 11/17 tasks (65%)**
+**Completed: 11/21 tasks (52%)**
 
 ---
 
@@ -546,6 +552,164 @@ if s, ok := x.(string); ok {
 
 ---
 
+### Task 2.6: Parameter Constraint Propagation
+
+**Context:**
+When a function receives a parameter with constraints, and passes it to another function, the constraints should flow through.
+
+**Current behavior:**
+```go
+// requires: data != nil
+func Process(data []byte) {}
+
+func wrapper(data []byte) {
+    Process(data)  // WARNING: cannot prove data != nil
+}
+
+// requires: data != nil
+func annotatedWrapper(data []byte) {
+    Process(data)  // Should PASS: wrapper has same constraint
+}
+```
+
+**Expected behavior:**
+```go
+// requires: data != nil
+func annotatedWrapper(data []byte) {
+    Process(data)  // PASS: data is constrained by wrapper's requires
+}
+```
+
+**Implementation approach:**
+1. When checking a call site, look up the enclosing function's `requires` constraints
+2. If a parameter `p` has constraint `p != nil`, treat it as a known fact
+3. When `p` is passed to another function requiring `!= nil`, the constraint is satisfied
+
+**Key insight:**
+This is different from tracking assignments - we're propagating the *constraint annotation* as a fact, not a concrete value.
+
+**Files to modify:**
+- `pkg/analyzer/analyzer.go` - In `checkCallSite()`, add parameter constraints as facts
+
+**Acceptance criteria:**
+- [ ] `// requires: x != nil` + `f(x)` where f requires `!= nil` → PASS
+- [ ] Works for numeric constraints: `// requires: x > 0` + `needsPositive(x)` → PASS
+- [ ] Works for string constraints: `// requires: s != ""` + `needsNonEmpty(s)` → PASS
+- [ ] Self-dogfooding warnings reduced by ~25
+
+**Anti-patterns to avoid:**
+- Don't conflate with concrete value tracking (Task 2.1)
+- Don't break existing assignment tracking
+- Parameter facts should only apply to the original parameter, not reassigned values
+
+**Test cases to add:**
+```go
+// testdata/src/paramflow/paramflow.go
+
+// requires: x != nil
+func outer(x *int) {
+    inner(x)  // want no error - x is constrained
+}
+
+// requires: x != nil
+func inner(x *int) {}
+
+// requires: a > 0
+// requires: b > 0
+func mathOp(a, b int) {
+    needsPositive(a)  // want no error
+    needsPositive(b)  // want no error
+}
+
+// requires: x > 0
+func needsPositive(x int) {}
+```
+
+---
+
+### Task 2.7: If-Branch Fact Propagation
+
+**Context:**
+After an if-statement checks a condition, the true branch should know that condition holds.
+
+**Current behavior:**
+```go
+func process(x *int) {
+    if x != nil {
+        useNonNil(x)  // WARNING: cannot prove x != nil
+    }
+}
+```
+
+**Expected behavior:**
+```go
+func process(x *int) {
+    if x != nil {
+        useNonNil(x)  // PASS: inside if x != nil block
+    }
+}
+```
+
+**Implementation approach:**
+1. When visiting an `*ast.IfStmt`, extract the condition
+2. Parse condition into constraint form (e.g., `x != nil`)
+3. Add constraint as fact for statements inside the `if` body
+4. For `else` branch, add the negation of the condition
+
+**Scope for v2:**
+- Only handle simple conditions: `x != nil`, `x > 0`, `x == value`
+- Don't handle compound conditions (`&&`, `||`) initially
+- Don't track through nested ifs initially
+
+**Files to modify:**
+- `pkg/analyzer/analyzer.go` - Add if-statement visitor
+- New helper: `extractConditionFact(cond ast.Expr) (varName, op, value string, ok bool)`
+
+**Acceptance criteria:**
+- [ ] `if x != nil { useNonNil(x) }` → PASS
+- [ ] `if x > 0 { needsPositive(x) }` → PASS
+- [ ] `if x == nil { return } useNonNil(x)` → PASS (early return pattern)
+- [ ] `if x != nil { } else { useNonNil(x) }` → ERROR in else branch
+- [ ] Self-dogfooding warnings reduced by ~30
+
+**Anti-patterns to avoid:**
+- Don't try to handle all expression types at once
+- Don't break existing error-path detection (Task 1.4)
+- Start with simple binary comparisons only
+
+**Test cases to add:**
+```go
+// testdata/src/ifbranch/ifbranch.go
+
+// requires: x != nil
+func useNonNil(x *int) {}
+
+func testIfNil(x *int) {
+    if x != nil {
+        useNonNil(x)  // want no error
+    }
+    useNonNil(x)  // want "cannot prove"
+}
+
+func testIfNilEarlyReturn(x *int) {
+    if x == nil {
+        return
+    }
+    useNonNil(x)  // want no error - after early return
+}
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func testIfNumeric(x int) {
+    if x > 0 {
+        needsPositive(x)  // want no error
+    }
+}
+```
+
+---
+
 ## Priority 3 Tasks (Advanced)
 
 ### Task 3.1: Standard Library Knowledge
@@ -710,6 +874,391 @@ Instead of a custom LSP server, IDE integration is achieved through the standard
    - Task 3.1: Stdlib knowledge
    - Task 3.2: Ensures
    - Task 3.3: Cross-package
+
+8. **v4.0 (Full Dataflow):**
+   - Task 5.1: CFG construction
+   - Task 5.2: SSA-based tracking
+   - Task 5.3: Inter-procedural analysis
+   - Task 5.4: Loop invariants
+
+---
+
+## Priority 5 Tasks (Full Dataflow Analysis)
+
+### Task 5.1: Control Flow Graph (CFG) Construction
+
+**Context:**
+To accurately track facts through complex control flow (loops, switches, gotos), we need a proper CFG representation.
+
+**Current limitation:**
+```go
+func example(x *int) {
+    for i := 0; i < 10; i++ {
+        if x != nil {
+            break
+        }
+    }
+    useNonNil(x)  // Cannot reason about this
+}
+```
+
+**Expected behavior:**
+With CFG, we can analyze all paths to `useNonNil(x)` and determine if `x != nil` is guaranteed.
+
+**Implementation approach:**
+
+1. **Use `golang.org/x/tools/go/cfg` package:**
+```go
+import "golang.org/x/tools/go/cfg"
+
+func buildCFG(fn *ast.FuncDecl, fset *token.FileSet) *cfg.CFG {
+    return cfg.New(fn.Body, mayReturn)
+}
+```
+
+2. **CFG provides:**
+   - Basic blocks (sequences of statements with single entry/exit)
+   - Successor/predecessor relationships
+   - Dominator analysis (which blocks must execute before others)
+
+3. **Integration with analyzer:**
+   - Build CFG for each function being analyzed
+   - Track facts per basic block
+   - Merge facts at join points (where control flow merges)
+
+**Files to modify:**
+- `pkg/analyzer/cfg.go` (NEW) - CFG construction and utilities
+- `pkg/analyzer/analyzer.go` - Use CFG for fact tracking
+
+**Acceptance criteria:**
+- [ ] CFG construction works for all function bodies
+- [ ] Basic blocks correctly identified
+- [ ] Successor/predecessor relationships correct
+- [ ] Handles: if/else, for, switch, select, defer, go
+- [ ] Performance: CFG construction < 10ms per function
+
+**Dependencies:**
+- `golang.org/x/tools/go/cfg`
+
+**Test cases to add:**
+```go
+// testdata/src/cfg/cfg.go
+
+func testLoopBreak(x *int) {
+    for {
+        if x != nil {
+            break
+        }
+        x = getPtr()
+    }
+    useNonNil(x)  // After break, x != nil
+}
+
+func testSwitch(x int) {
+    switch {
+    case x > 0:
+        needsPositive(x)  // want no error
+    case x < 0:
+        needsNegative(x)  // want no error
+    }
+}
+```
+
+---
+
+### Task 5.2: SSA-Based Fact Tracking
+
+**Context:**
+Static Single Assignment (SSA) form gives each variable assignment a unique name, making dataflow analysis precise.
+
+**Current limitation:**
+```go
+func example(x int) {
+    if condition {
+        x = 5
+    } else {
+        x = 10
+    }
+    // Which value does x have? Need SSA to track both paths
+    needsPositive(x)  // x is either 5 or 10, both > 0
+}
+```
+
+**Expected behavior:**
+With SSA, we track:
+- `x_1 = 5` (if branch)
+- `x_2 = 10` (else branch)
+- `x_3 = φ(x_1, x_2)` (merge point)
+- Both `x_1 > 0` and `x_2 > 0`, so `x_3 > 0`
+
+**Implementation approach:**
+
+1. **Use `golang.org/x/tools/go/ssa` package:**
+```go
+import "golang.org/x/tools/go/ssa"
+import "golang.org/x/tools/go/ssa/ssautil"
+
+func buildSSA(pkg *packages.Package) *ssa.Package {
+    prog := ssautil.CreateProgram(pkgs, ssa.SanityCheckFunctions)
+    prog.Build()
+    return prog.Package(pkg.Types)
+}
+```
+
+2. **SSA provides:**
+   - Unique names for each assignment (x_1, x_2, ...)
+   - Phi (φ) nodes at merge points
+   - Explicit control flow
+   - Type-safe IR
+
+3. **Fact tracking with SSA:**
+   - Each SSA value gets its own fact set
+   - φ nodes merge facts (intersection for must-hold, union for may-hold)
+   - No aliasing concerns for local variables
+
+**Files to modify:**
+- `pkg/analyzer/ssa.go` (NEW) - SSA construction and utilities
+- `pkg/analyzer/facts.go` (NEW) - Fact lattice and merge operations
+- `pkg/analyzer/analyzer.go` - Use SSA for analysis
+
+**Acceptance criteria:**
+- [ ] SSA construction works for all packages
+- [ ] Phi nodes correctly placed at merge points
+- [ ] Facts correctly merged at phi nodes
+- [ ] Handles: assignments, calls, returns, panics
+- [ ] Performance: SSA construction < 100ms per package
+
+**Dependencies:**
+- `golang.org/x/tools/go/ssa`
+- `golang.org/x/tools/go/ssa/ssautil`
+- Task 5.1 (CFG) recommended but not required
+
+**Test cases to add:**
+```go
+// testdata/src/ssa/ssa.go
+
+func testPhiMerge(cond bool) {
+    var x int
+    if cond {
+        x = 5
+    } else {
+        x = 10
+    }
+    needsPositive(x)  // want no error - both branches positive
+}
+
+func testPhiMergeNegative(cond bool) {
+    var x int
+    if cond {
+        x = 5
+    } else {
+        x = -1
+    }
+    needsPositive(x)  // want "cannot prove" - one branch negative
+}
+```
+
+---
+
+### Task 5.3: Inter-Procedural Analysis
+
+**Context:**
+Analyze constraints across function boundaries - what a caller knows should inform callee analysis, and vice versa.
+
+**Current limitation:**
+```go
+func helper(x *int) *int {
+    return x  // Returns same pointer
+}
+
+func caller() {
+    p := &value
+    q := helper(p)
+    useNonNil(q)  // WARNING: cannot prove q != nil
+}
+```
+
+**Expected behavior:**
+```go
+func caller() {
+    p := &value      // p != nil (address-of)
+    q := helper(p)   // q != nil (helper returns its input)
+    useNonNil(q)     // PASS
+}
+```
+
+**Implementation approach:**
+
+1. **Build call graph:**
+```go
+import "golang.org/x/tools/go/callgraph"
+import "golang.org/x/tools/go/callgraph/cha"
+
+func buildCallGraph(prog *ssa.Program) *callgraph.Graph {
+    return cha.CallGraph(prog)
+}
+```
+
+2. **Analysis phases:**
+   - **Phase 1: Summary generation** - For each function, compute what constraints on inputs lead to what constraints on outputs
+   - **Phase 2: Propagation** - Use summaries to propagate facts at call sites
+
+3. **Function summaries:**
+```go
+type FuncSummary struct {
+    // If input[i] satisfies constraint C, then output[j] satisfies constraint D
+    InputToOutput map[int]map[Constraint][]OutputFact
+    // Unconditional output constraints
+    Returns []Constraint
+}
+```
+
+**Files to modify:**
+- `pkg/analyzer/callgraph.go` (NEW) - Call graph construction
+- `pkg/analyzer/summary.go` (NEW) - Function summary computation
+- `pkg/analyzer/interprocedural.go` (NEW) - Cross-function analysis
+- `pkg/analyzer/analyzer.go` - Integrate inter-procedural results
+
+**Acceptance criteria:**
+- [ ] Call graph correctly built
+- [ ] Function summaries computed for all functions
+- [ ] Input-to-output relationships tracked
+- [ ] Recursive functions handled (fixed-point iteration)
+- [ ] Self-dogfooding warnings reduced by ~60
+
+**Dependencies:**
+- `golang.org/x/tools/go/callgraph`
+- Task 5.2 (SSA) required
+
+**Test cases to add:**
+```go
+// testdata/src/interprocedural/interprocedural.go
+
+func identity(x *int) *int {
+    return x
+}
+
+func testIdentity() {
+    p := new(int)
+    q := identity(p)
+    useNonNil(q)  // want no error - identity preserves non-nil
+}
+
+func conditional(x *int, flag bool) *int {
+    if flag {
+        return x
+    }
+    return nil
+}
+
+func testConditional() {
+    p := new(int)
+    q := conditional(p, true)
+    useNonNil(q)  // want "cannot prove" - conditional may return nil
+}
+```
+
+---
+
+### Task 5.4: Loop Invariant Detection
+
+**Context:**
+Detect facts that hold throughout a loop (invariants) and after loop termination.
+
+**Current limitation:**
+```go
+func processAll(items []*Item) {
+    for _, item := range items {
+        if item == nil {
+            continue
+        }
+        process(item)  // WARNING: cannot prove item != nil
+    }
+}
+```
+
+**Expected behavior:**
+```go
+func processAll(items []*Item) {
+    for _, item := range items {
+        if item == nil {
+            continue  // Skip nil items
+        }
+        process(item)  // PASS: after nil check, item != nil
+    }
+}
+```
+
+**Implementation approach:**
+
+1. **Identify loop structure from CFG:**
+   - Find back edges (edges to earlier blocks)
+   - Compute loop headers and bodies
+   - Identify loop exits
+
+2. **Compute loop invariants:**
+   - Facts that hold at loop entry
+   - Facts established by guards before continue/break
+   - Facts that hold at all loop exits
+
+3. **Widening for termination:**
+   - For numeric constraints, use widening to ensure analysis terminates
+   - Example: if `x` increases each iteration, widen to `x > initial_value`
+
+**Files to modify:**
+- `pkg/analyzer/loops.go` (NEW) - Loop detection and invariant computation
+- `pkg/analyzer/widening.go` (NEW) - Widening operators for numeric domains
+- `pkg/analyzer/analyzer.go` - Integrate loop analysis
+
+**Acceptance criteria:**
+- [ ] Loops correctly identified in CFG
+- [ ] Loop invariants computed
+- [ ] Analysis terminates on all inputs (widening works)
+- [ ] Common patterns detected: nil-check-continue, bound-check-break
+- [ ] Self-dogfooding warnings reduced by ~10
+
+**Dependencies:**
+- Task 5.1 (CFG) required
+- Task 5.2 (SSA) recommended
+
+**Test cases to add:**
+```go
+// testdata/src/loops/loops.go
+
+// requires: x != nil
+func useNonNil(x *int) {}
+
+func testRangeWithNilCheck(items []*int) {
+    for _, item := range items {
+        if item == nil {
+            continue
+        }
+        useNonNil(item)  // want no error
+    }
+}
+
+func testForWithBreak(items []*int) {
+    var found *int
+    for _, item := range items {
+        if item != nil {
+            found = item
+            break
+        }
+    }
+    if found != nil {
+        useNonNil(found)  // want no error
+    }
+}
+
+// requires: x > 0
+func needsPositive(x int) {}
+
+func testCountingLoop(n int) {
+    for i := 1; i <= n; i++ {
+        needsPositive(i)  // want no error - i starts at 1
+    }
+}
+```
 
 ---
 
