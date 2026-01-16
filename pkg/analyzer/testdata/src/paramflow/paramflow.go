@@ -281,3 +281,73 @@ func hasTestString(str string) {
 func hasNonEmptyString(str string) {
 	needsTestString(str) // want `cannot prove constraint: s == "test"`
 }
+
+// ===========================================================================
+// EDGE CASES: Method receiver constraint propagation
+// ===========================================================================
+
+type Service struct{}
+
+// requires: s != nil
+func (s *Service) Handle() {}
+
+// requires: svc != nil
+func callService(svc *Service) {
+	svc.Handle() // OK - svc is constrained, satisfies receiver constraint
+}
+
+func uncallService(svc *Service) {
+	svc.Handle() // want "cannot prove constraint: s != nil"
+}
+
+// ===========================================================================
+// EDGE CASES: Constraint shadowing (local var with same name)
+// ===========================================================================
+
+// requires: x != nil
+func shadowedParam(x *int) {
+	inner(x) // OK - x is the parameter
+	{
+		x := new(int) // Shadows parameter
+		inner(x)      // OK - local x is new(int), which is non-nil
+	}
+	inner(x) // OK - back to parameter x
+}
+
+// ===========================================================================
+// EDGE CASES: Multiple wrapper levels
+// ===========================================================================
+
+// requires: ptr != nil
+func level3(ptr *int) {}
+
+// requires: p != nil
+func level2(p *int) {
+	level3(p) // OK - p is constrained
+}
+
+// requires: x != nil
+func level1(x *int) {
+	level2(x) // OK - x is constrained
+}
+
+// ===========================================================================
+// EDGE CASES: Assignment from constrained parameter
+// ===========================================================================
+
+// requires: original != nil
+func assignFromConstrainedParam(original *int) {
+	modified := original // Assignment from constrained param
+	// Note: Currently assignment tracking doesn't propagate parameter constraints
+	// to local variables - this is a known limitation
+	inner(modified) // want "cannot prove constraint: x != nil"
+}
+
+// requires: p != nil
+func paramReassignment(p *int, other *int) {
+	inner(p) // OK - p is constrained
+	p = other
+	// Note: After reassignment, p no longer has the parameter constraint
+	// But currently we don't track reassignment breaking constraints
+	inner(p) // OK - current implementation still sees p as constrained (known limitation)
+}

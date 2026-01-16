@@ -154,3 +154,80 @@ func TestTypeAssertNoOk(x interface{}) {
 	p := x.(*int)
 	UsePointer(p) // want "cannot prove constraint: p != nil"
 }
+
+// ===========================================================================
+// Negated ok check with early return (!ok pattern)
+// ===========================================================================
+
+// Test !ok early return
+func TestTypeAssertNotOkEarlyReturn(x interface{}) {
+	p, ok := x.(*int)
+	if !ok {
+		return
+	}
+	UsePointer(p) // OK - after !ok early return
+}
+
+// Test !ok early return with panic
+func TestTypeAssertNotOkPanic(x interface{}) {
+	p, ok := x.(*int)
+	if !ok {
+		panic("type assertion failed")
+	}
+	UsePointer(p) // OK - after !ok panic
+}
+
+// Test !ok early return with continue in loop
+func TestTypeAssertNotOkContinue(items []interface{}) {
+	for _, item := range items {
+		p, ok := item.(*int)
+		if !ok {
+			continue
+		}
+		UsePointer(p) // OK - after !ok continue
+	}
+}
+
+// Test sequential type assertions with !ok early return
+func TestSequentialTypeAsserts(x, y interface{}) {
+	p, ok := x.(*int)
+	if !ok {
+		return
+	}
+	r, rok := y.(Reader)
+	if !rok {
+		return
+	}
+	UsePointer(p) // OK
+	UseReader(r)  // OK
+}
+
+// Test !ok with else branch (not early return)
+func TestTypeAssertNotOkWithElse(x interface{}) {
+	p, ok := x.(*int)
+	if !ok {
+		// Not an early return
+	} else {
+		UsePointer(p) // OK - in else branch where ok is true
+	}
+	UsePointer(p) // want "cannot prove constraint: p != nil"
+}
+
+// Test ok == false early return (not currently handled)
+func TestTypeAssertOkEqualsFalse(x interface{}) {
+	p, ok := x.(*int)
+	if ok == false {
+		return
+	}
+	UsePointer(p) // want "cannot prove constraint: p != nil"
+	// Note: ok == false is not handled, only !ok
+}
+
+// Test complex condition with !ok (should not trigger fact)
+func TestTypeAssertNotOkComplex(x interface{}, flag bool) {
+	p, ok := x.(*int)
+	if !ok && flag {
+		return
+	}
+	UsePointer(p) // want "cannot prove constraint: p != nil"
+}

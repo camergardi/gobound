@@ -770,6 +770,92 @@ func collectAllIfBranchFacts(pass *analysis.Pass, insp *inspector.Inspector, fun
 				}
 			}
 
+			// Check for negated ok check: if !ok { ... }
+			// Handles both early return and else branch patterns
+			if unaryExpr, isUnary := ifStmt.Cond.(*ast.UnaryExpr); isUnary && unaryExpr.Op == token.NOT {
+				if okIdent, isIdent := unaryExpr.X.(*ast.Ident); isIdent {
+					// Early return pattern: if !ok { return } - fact applies after the if
+					if isEarlyExit(ifStmt.Body) {
+						// Check if this is a type assertion ok variable
+						if info, exists := typeAssertAssignments[okIdent.Name]; exists {
+							if info.isPointerOrInterface {
+								constraint := types.Constraint{
+									Variable: info.valueVar,
+									Operator: "!=",
+									Value:    "nil",
+									Raw:      info.valueVar + " != nil",
+								}
+								result[funcName] = append(result[funcName], ifBranchFact{
+									varName:    info.valueVar,
+									constraint: constraint,
+									startPos:   ifStmt.End(),
+									endPos:     fn.Body.Rbrace,
+								})
+							}
+						}
+
+						// Check if this is a map lookup ok variable
+						if info, exists := mapLookupAssignments[okIdent.Name]; exists {
+							if info.isPointerOrInterface {
+								constraint := types.Constraint{
+									Variable: info.valueVar,
+									Operator: "!=",
+									Value:    "nil",
+									Raw:      info.valueVar + " != nil",
+								}
+								result[funcName] = append(result[funcName], ifBranchFact{
+									varName:    info.valueVar,
+									constraint: constraint,
+									startPos:   ifStmt.End(),
+									endPos:     fn.Body.Rbrace,
+								})
+							}
+						}
+					}
+
+					// Else branch pattern: if !ok { } else { use(v) } - fact applies in else
+					if ifStmt.Else != nil {
+						if elseBlock, ok := ifStmt.Else.(*ast.BlockStmt); ok {
+							// Check if this is a type assertion ok variable
+							if info, exists := typeAssertAssignments[okIdent.Name]; exists {
+								if info.isPointerOrInterface {
+									constraint := types.Constraint{
+										Variable: info.valueVar,
+										Operator: "!=",
+										Value:    "nil",
+										Raw:      info.valueVar + " != nil",
+									}
+									result[funcName] = append(result[funcName], ifBranchFact{
+										varName:    info.valueVar,
+										constraint: constraint,
+										startPos:   elseBlock.Lbrace,
+										endPos:     elseBlock.Rbrace,
+									})
+								}
+							}
+
+							// Check if this is a map lookup ok variable
+							if info, exists := mapLookupAssignments[okIdent.Name]; exists {
+								if info.isPointerOrInterface {
+									constraint := types.Constraint{
+										Variable: info.valueVar,
+										Operator: "!=",
+										Value:    "nil",
+										Raw:      info.valueVar + " != nil",
+									}
+									result[funcName] = append(result[funcName], ifBranchFact{
+										varName:    info.valueVar,
+										constraint: constraint,
+										startPos:   elseBlock.Lbrace,
+										endPos:     elseBlock.Rbrace,
+									})
+								}
+							}
+						}
+					}
+				}
+			}
+
 			varName, op, value, ok := extractConditionFact(ifStmt.Cond, pass)
 			if !ok {
 				return true

@@ -172,7 +172,7 @@ func TestMapOkEarlyReturn(m map[string]*Config) *Config {
 	if !ok {
 		return nil
 	}
-	UseConfig(cfg) // want "cannot prove constraint: cfg != nil"
+	UseConfig(cfg) // OK - after !ok early return, cfg is known valid
 	return cfg
 }
 
@@ -186,8 +186,8 @@ func TestSequentialMapLookups(m map[string]*Config) {
 	if !ok2 {
 		return
 	}
-	UseConfig(cfg1) // want "cannot prove constraint: cfg != nil"
-	UseConfig(cfg2) // want "cannot prove constraint: cfg != nil"
+	UseConfig(cfg1) // OK - after !ok1 early return
+	UseConfig(cfg2) // OK - after !ok2 early return
 }
 
 // Test map-ok with struct pointer type
@@ -202,4 +202,84 @@ func TestMapOkStructPointer(m map[string]*MyStruct) {
 	if s, ok := m["key"]; ok {
 		UseStruct(s) // OK - s is from map with ok=true
 	}
+}
+
+// ===========================================================================
+// Additional edge cases for !ok early return
+// ===========================================================================
+
+// Test !ok early return with panic
+func TestMapNotOkPanic(m map[string]*Config) {
+	cfg, ok := m["key"]
+	if !ok {
+		panic("key not found")
+	}
+	UseConfig(cfg) // OK - after !ok panic
+}
+
+// Test !ok early return with continue in loop
+func TestMapNotOkContinue(keys []string, m map[string]*Config) {
+	for _, key := range keys {
+		cfg, ok := m[key]
+		if !ok {
+			continue
+		}
+		UseConfig(cfg) // OK - after !ok continue
+	}
+}
+
+// Test !ok early return with break in loop
+func TestMapNotOkBreak(keys []string, m map[string]*Config) {
+	for _, key := range keys {
+		cfg, ok := m[key]
+		if !ok {
+			break
+		}
+		UseConfig(cfg) // OK - after !ok break
+	}
+}
+
+// Test nested !ok checks
+func TestNestedNotOkChecks(m1 map[string]*Config, m2 map[int]*Config) {
+	cfg1, ok1 := m1["key"]
+	if !ok1 {
+		return
+	}
+	cfg2, ok2 := m2[42]
+	if !ok2 {
+		return
+	}
+	UseConfig(cfg1) // OK
+	UseConfig(cfg2) // OK
+}
+
+// Test !ok check with else clause (not early return)
+func TestMapNotOkWithElse(m map[string]*Config) {
+	cfg, ok := m["key"]
+	if !ok {
+		// This is NOT an early return, so fact doesn't apply after
+	} else {
+		UseConfig(cfg) // OK - in else branch where ok is true
+	}
+	UseConfig(cfg) // want "cannot prove constraint: cfg != nil"
+}
+
+// Test ok == false early return (equivalent to !ok)
+func TestMapOkEqualsFalseEarlyReturn(m map[string]*Config) {
+	cfg, ok := m["key"]
+	if ok == false {
+		return
+	}
+	UseConfig(cfg) // want "cannot prove constraint: cfg != nil"
+	// Note: We only handle !ok, not ok == false (would need additional handling)
+}
+
+// Test complex condition with !ok (should not trigger fact)
+func TestMapNotOkComplex(m map[string]*Config, flag bool) {
+	cfg, ok := m["key"]
+	if !ok && flag {
+		return
+	}
+	UseConfig(cfg) // want "cannot prove constraint: cfg != nil"
+	// Complex conditions need more sophisticated handling
 }

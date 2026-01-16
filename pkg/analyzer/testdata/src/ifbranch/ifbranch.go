@@ -433,13 +433,45 @@ func testBooleanCheck(x *int) {
 }
 
 // ===========================================================================
+// EDGE CASES: And conditions (&&)
+// ===========================================================================
+
+func testAndConditionBothNonNil(x, y *int) {
+	if x != nil && y != nil {
+		// Both x and y are known non-nil (would require && handling)
+		// Currently we don't parse compound conditions, so this warns
+		useNonNil(x) // want "cannot prove constraint: x != nil"
+		useNonNil(y) // want "cannot prove constraint: x != nil"
+	}
+}
+
+func testAndConditionMixed(x *int, n int) {
+	if x != nil && n > 0 {
+		// x is non-nil and n > 0 (would require && handling)
+		useNonNil(x)    // want "cannot prove constraint: x != nil"
+		needsPositive(n) // want "cannot prove constraint: x > 0"
+	}
+}
+
+// ===========================================================================
 // EDGE CASES: Or conditions in if (should NOT satisfy constraint)
 // ===========================================================================
 
 func testOrCondition(x, y *int) {
-	// if x != nil || y != nil - neither is guaranteed non-nil alone
-	// This requires compound condition handling, which may not be implemented
-	// For now, we just ensure it doesn't crash or give false positives
+	if x != nil || y != nil {
+		// Neither x nor y is guaranteed non-nil
+		// At least one is non-nil, but we don't know which
+		useNonNil(x) // want "cannot prove constraint: x != nil"
+		useNonNil(y) // want "cannot prove constraint: x != nil"
+	}
+}
+
+func testOrConditionNumeric(a, b int) {
+	if a > 0 || b > 0 {
+		// Neither is guaranteed positive
+		needsPositive(a) // want "cannot prove constraint: x > 0"
+		needsPositive(b) // want "cannot prove constraint: x > 0"
+	}
 }
 
 // ===========================================================================
