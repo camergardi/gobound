@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Gobound Playground</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header>
+        <h1>Gobound Playground</h1>
+        <p>Test constraint annotations in Go code</p>
+    </header>
+
+    <main>
+        <aside class="examples-sidebar">
+            <h2>Examples</h2>
+            <div id="examples-list" class="examples-list">
+                <div class="loading">Loading examples...</div>
+            </div>
+        </aside>
+
+        <div class="editor-section">
+            <div class="editor-header">
+                <span id="current-file">Untitled</span>
+            </div>
+            <div class="editor-container">
+                <div class="editor-wrapper">
+                    <div id="line-numbers" class="line-numbers"></div>
+                    <textarea id="code-editor" placeholder="Enter Go code...">package main
+
+// requires: x > 0
+func NeedsPositive(x int) {}
+
+func main() {
+    NeedsPositive(5)  // OK
+    NeedsPositive(-1) // Violation!
+}
+</textarea>
+                </div>
+            </div>
+
+            <div class="controls">
+                <button id="analyze-btn">Analyze</button>
+                <span id="status"></span>
+                <span class="shortcut-hint">Ctrl+Enter to analyze</span>
+            </div>
+
+            <div class="results">
+                <h2>Diagnostics</h2>
+                <div id="diagnostics"></div>
+            </div>
+        </div>
+    </main>
+
+    <script src="wasm_exec.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>

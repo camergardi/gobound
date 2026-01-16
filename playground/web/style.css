@@ -1,0 +1,456 @@
+/* Gobound Playground - Clean, minimal styling */
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+    background-color: #1a1a2e;
+    color: #eaeaea;
+    min-height: 100vh;
+    line-height: 1.6;
+}
+
+header {
+    background: linear-gradient(135deg, #16213e 0%, #1a1a2e 100%);
+    padding: 1.5rem 2rem;
+    text-align: center;
+    border-bottom: 1px solid #0f3460;
+}
+
+header h1 {
+    color: #00d9ff;
+    font-size: 1.75rem;
+    margin-bottom: 0.25rem;
+}
+
+header p {
+    color: #a0a0a0;
+    font-size: 0.9rem;
+}
+
+/* Main Layout - Sidebar + Editor */
+main {
+    display: flex;
+    max-width: 1400px;
+    margin: 0 auto;
+    padding: 1.5rem;
+    gap: 1.5rem;
+}
+
+/* Examples Sidebar */
+.examples-sidebar {
+    width: 280px;
+    flex-shrink: 0;
+}
+
+.examples-sidebar h2 {
+    font-size: 1rem;
+    color: #00d9ff;
+    margin-bottom: 1rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid #30363d;
+}
+
+.examples-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    max-height: 500px;
+    overflow-y: auto;
+}
+
+.examples-list::-webkit-scrollbar {
+    width: 6px;
+}
+
+.examples-list::-webkit-scrollbar-track {
+    background: #0d1117;
+    border-radius: 3px;
+}
+
+.examples-list::-webkit-scrollbar-thumb {
+    background: #30363d;
+    border-radius: 3px;
+}
+
+.examples-list::-webkit-scrollbar-thumb:hover {
+    background: #484f58;
+}
+
+.example-item {
+    padding: 0.75rem 1rem;
+    background-color: #0d1117;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.example-item:hover {
+    border-color: #00d9ff;
+    background-color: #161b22;
+}
+
+.example-item.active {
+    border-color: #00d9ff;
+    background-color: rgba(0, 217, 255, 0.1);
+}
+
+.example-item-title {
+    font-weight: 600;
+    color: #c9d1d9;
+    font-size: 0.9rem;
+    margin-bottom: 0.25rem;
+}
+
+.example-item-desc {
+    color: #6e7681;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.examples-list .loading {
+    color: #6e7681;
+    font-style: italic;
+    padding: 1rem;
+    text-align: center;
+}
+
+.examples-list .error {
+    color: #f85149;
+    padding: 1rem;
+    text-align: center;
+}
+
+/* Editor Section */
+.editor-section {
+    flex: 1;
+    min-width: 0;
+}
+
+.editor-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.5rem 1rem;
+    background-color: #161b22;
+    border: 1px solid #30363d;
+    border-bottom: none;
+    border-radius: 6px 6px 0 0;
+}
+
+#current-file {
+    font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', 'Consolas', monospace;
+    font-size: 0.85rem;
+    color: #8b949e;
+}
+
+/* Editor Container */
+.editor-container {
+    position: relative;
+    margin-bottom: 1rem;
+}
+
+.editor-wrapper {
+    display: flex;
+    background-color: #0d1117;
+    border: 1px solid #30363d;
+    border-top: none;
+    border-radius: 0 0 6px 6px;
+    overflow: hidden;
+    height: 400px;
+    min-height: 200px;
+    max-height: 80vh;
+    resize: vertical;
+}
+
+.editor-wrapper:focus-within {
+    border-color: #00d9ff;
+    box-shadow: 0 0 0 3px rgba(0, 217, 255, 0.1);
+}
+
+/* Line Numbers Gutter */
+.line-numbers {
+    flex-shrink: 0;
+    width: 50px;
+    padding: 1rem 0.5rem;
+    background-color: #161b22;
+    border-right: 1px solid #30363d;
+    font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', 'Consolas', monospace;
+    font-size: 14px;
+    line-height: 1.5;
+    color: #6e7681;
+    text-align: right;
+    user-select: none;
+    overflow-y: hidden;
+    overflow-x: hidden;
+}
+
+.line-numbers .line-number {
+    display: block;
+    height: 21px; /* line-height * font-size = 1.5 * 14px = 21px */
+}
+
+.line-numbers .line-number.highlighted {
+    color: #f85149;
+    font-weight: bold;
+}
+
+#code-editor {
+    flex: 1;
+    height: 100%;
+    padding: 1rem;
+    font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', 'Consolas', monospace;
+    font-size: 14px;
+    line-height: 1.5;
+    background-color: #0d1117;
+    color: #c9d1d9;
+    border: none;
+    border-radius: 0;
+    resize: none;
+    tab-size: 4;
+    overflow-y: auto;
+}
+
+#code-editor:focus {
+    outline: none;
+}
+
+#code-editor::placeholder {
+    color: #6e7681;
+}
+
+/* Controls */
+.controls {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+}
+
+#analyze-btn {
+    padding: 0.75rem 2rem;
+    font-size: 1rem;
+    font-weight: 600;
+    color: #fff;
+    background: linear-gradient(135deg, #00d9ff 0%, #0099cc 100%);
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+#analyze-btn:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(0, 217, 255, 0.3);
+}
+
+#analyze-btn:active {
+    transform: translateY(0);
+}
+
+#analyze-btn:disabled {
+    background: #4a4a4a;
+    cursor: not-allowed;
+    transform: none;
+    box-shadow: none;
+}
+
+#status {
+    color: #a0a0a0;
+    font-size: 0.9rem;
+}
+
+#status.loading {
+    color: #00d9ff;
+}
+
+#status.error {
+    color: #f85149;
+}
+
+#status.success {
+    color: #3fb950;
+}
+
+.shortcut-hint {
+    margin-left: auto;
+    color: #6e7681;
+    font-size: 0.8rem;
+}
+
+/* Results Section */
+.results {
+    background-color: #0d1117;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    overflow: hidden;
+    height: 200px;
+    min-height: 100px;
+    max-height: 60vh;
+    resize: vertical;
+    display: flex;
+    flex-direction: column;
+}
+
+.results h2 {
+    padding: 1rem;
+    font-size: 1rem;
+    font-weight: 600;
+    background-color: #161b22;
+    border-bottom: 1px solid #30363d;
+    color: #c9d1d9;
+    flex-shrink: 0;
+}
+
+#diagnostics {
+    padding: 1rem;
+    flex: 1;
+    overflow-y: auto;
+}
+
+#diagnostics:empty::before {
+    content: 'Click "Analyze" to check your code for constraint violations.';
+    color: #6e7681;
+    font-style: italic;
+}
+
+/* Diagnostic Items */
+.diagnostic {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 0.75rem;
+    margin-bottom: 0.5rem;
+    border-radius: 4px;
+    font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', 'Consolas', monospace;
+    font-size: 13px;
+}
+
+.diagnostic:last-child {
+    margin-bottom: 0;
+}
+
+.diagnostic.error {
+    background-color: rgba(248, 81, 73, 0.1);
+    border-left: 3px solid #f85149;
+}
+
+.diagnostic.warning {
+    background-color: rgba(210, 153, 34, 0.1);
+    border-left: 3px solid #d29922;
+}
+
+.diagnostic.info {
+    background-color: rgba(0, 217, 255, 0.1);
+    border-left: 3px solid #00d9ff;
+}
+
+.diagnostic-location {
+    color: #58a6ff;
+    white-space: nowrap;
+    min-width: 80px;
+}
+
+.diagnostic-level {
+    font-weight: 600;
+    text-transform: uppercase;
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    white-space: nowrap;
+}
+
+.diagnostic.error .diagnostic-level {
+    background-color: #f85149;
+    color: #fff;
+}
+
+.diagnostic.warning .diagnostic-level {
+    background-color: #d29922;
+    color: #000;
+}
+
+.diagnostic.info .diagnostic-level {
+    background-color: #00d9ff;
+    color: #000;
+}
+
+.diagnostic-message {
+    flex: 1;
+    color: #c9d1d9;
+}
+
+/* No diagnostics message */
+.no-issues {
+    text-align: center;
+    padding: 2rem;
+    color: #3fb950;
+}
+
+.no-issues::before {
+    content: '\2713';
+    display: block;
+    font-size: 2rem;
+    margin-bottom: 0.5rem;
+}
+
+/* Responsive Layout */
+@media (max-width: 900px) {
+    main {
+        flex-direction: column;
+        padding: 1rem;
+    }
+
+    .examples-sidebar {
+        width: 100%;
+    }
+
+    .examples-list {
+        flex-direction: row;
+        flex-wrap: wrap;
+        max-height: 200px;
+    }
+
+    .example-item {
+        flex: 1 1 calc(50% - 0.5rem);
+        min-width: 150px;
+    }
+
+    header {
+        padding: 1rem;
+    }
+
+    header h1 {
+        font-size: 1.5rem;
+    }
+
+    .editor-wrapper {
+        height: 300px;
+    }
+
+    #code-editor {
+        font-size: 13px;
+    }
+
+    .diagnostic {
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+
+    .diagnostic-location {
+        min-width: auto;
+    }
+
+    .shortcut-hint {
+        display: none;
+    }
+}
