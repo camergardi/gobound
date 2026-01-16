@@ -29,12 +29,38 @@ var Analyzer = &analysis.Analyzer{
 
 // funcInfo holds parsed constraint information for a function.
 type funcInfo struct {
-	name         string
-	requires     []types.Constraint
-	returns      []types.Constraint
-	paramNames   []string
-	receiverName string // Receiver name for methods (e.g., "c" for func (c *Config) Method())
-	decl         *ast.FuncDecl
+	name             string
+	requires         []types.Constraint
+	returns          []types.Constraint
+	paramNames       []string
+	receiverName     string // Receiver name for methods (e.g., "c" for func (c *Config) Method())
+	decl             *ast.FuncDecl
+	inferredRequires []inferredConstraint // Constraints inferred from callee requires via parameter passthrough
+}
+
+// inferredConstraint tracks a constraint inferred from call analysis.
+type inferredConstraint struct {
+	paramName  string           // Parameter that needs the constraint
+	constraint types.Constraint // The inferred constraint
+	source     constraintSource // Provenance for error messages
+}
+
+// constraintSource tracks how a constraint was inferred.
+type constraintSource struct {
+	calledFunc  string   // Directly called function
+	calledParam string   // Parameter name in callee
+	chain       []string // Full chain: ["g", "h", "k"]
+	depth       int      // Inference depth
+}
+
+// parameterPassthrough records when a param flows directly to a callee.
+type parameterPassthrough struct {
+	callerFunc    string    // Function containing the call
+	callerParam   string    // Parameter name in caller
+	calleeFunc    string    // Function being called
+	calleeParam   int       // Index in callee's params (0-based)
+	callPos       token.Pos // Position of the call
+	wasReassigned bool      // True if param was reassigned before call
 }
 
 // assumeInfo tracks an assumes comment and its location.
@@ -141,6 +167,14 @@ func run(pass *analysis.Pass) (interface{}, error) {
 
 	// Collect parameter reassignments (to invalidate parameter facts after reassignment)
 	funcParamReassignments := collectParameterReassignments(pass, insp, funcConstraints)
+
+	// Collect parameter passthroughs (for transitive constraint inference)
+	funcPassthroughs := collectParameterPassthroughs(pass, insp, funcConstraints,
+		funcVariableAliases, funcParamReassignments)
+
+	// Infer transitive constraints (fixed-point iteration)
+	maxDepth := 3 // Default depth limit for transitive inference
+	inferTransitiveConstraints(funcConstraints, funcPassthroughs, maxDepth)
 
 	// Collect return facts from function call assignments (for return propagation)
 	funcReturnFacts := collectAllReturnFacts(pass, insp, funcConstraints)
@@ -494,6 +528,294 @@ func collectParameterReassignments(pass *analysis.Pass, insp *inspector.Inspecto
 			}
 		}
 	})
+
+	return result
+}
+
+// collectParameterPassthroughs collects information about parameters that are passed
+// directly to callee functions. This enables inference of transitive constraints.
+//
+// requires: pass != nil
+// requires: insp != nil
+// returns: result != nil
+func collectParameterPassthroughs(
+	pass *analysis.Pass,
+	insp *inspector.Inspector,
+	funcConstraints map[string]*funcInfo,
+	funcVariableAliases map[string][]variableAlias,
+	funcParamReassignments map[string]map[string]token.Pos,
+) map[string][]parameterPassthrough {
+	result := make(map[string][]parameterPassthrough)
+
+	callFilter := []ast.Node{(*ast.CallExpr)(nil)}
+	insp.Preorder(callFilter, func(n ast.Node) {
+		call := n.(*ast.CallExpr)
+
+		// Get the callee function name
+		calleeName := getFuncName(call.Fun)
+		if calleeName == "" {
+			return
+		}
+
+		// Find which function contains this call
+		callerFunc := findContainingFunctionInFile(pass, call.Pos(), funcConstraints)
+		if callerFunc == "" {
+			return
+		}
+
+		// Get caller's function info
+		callerInfo, ok := funcConstraints[callerFunc]
+		if !ok {
+			return
+		}
+
+		// Build alias map for this caller (variable -> original)
+		aliasMap := make(map[string]string)
+		for _, va := range funcVariableAliases[callerFunc] {
+			if va.pos < call.Pos() {
+				aliasMap[va.variable] = va.aliasOf
+			}
+		}
+
+		// Get reassignments for the caller
+		reassignments := funcParamReassignments[callerFunc]
+
+		// Check each argument
+		for argIdx, arg := range call.Args {
+			paramName, wasReassigned := traceToParameter(
+				arg,
+				callerInfo.paramNames,
+				callerInfo.receiverName,
+				aliasMap,
+				reassignments,
+				call.Pos(),
+			)
+			if paramName == "" {
+				continue
+			}
+
+			pt := parameterPassthrough{
+				callerFunc:    callerFunc,
+				callerParam:   paramName,
+				calleeFunc:    calleeName,
+				calleeParam:   argIdx,
+				callPos:       call.Pos(),
+				wasReassigned: wasReassigned,
+			}
+			result[callerFunc] = append(result[callerFunc], pt)
+		}
+	})
+
+	return result
+}
+
+// traceToParameter checks if expr traces back to a parameter.
+// Returns (paramName, wasReassigned) or ("", false) if not a passthrough.
+func traceToParameter(
+	expr ast.Expr,
+	paramNames []string,
+	receiverName string,
+	aliases map[string]string,
+	reassignments map[string]token.Pos,
+	callPos token.Pos,
+) (paramName string, wasReassigned bool) {
+	// Must be an identifier
+	ident, ok := expr.(*ast.Ident)
+	if !ok {
+		return "", false
+	}
+
+	varName := ident.Name
+
+	// Follow alias chain with visited set to prevent loops
+	visited := make(map[string]bool)
+	for {
+		if visited[varName] {
+			// Cycle detected, stop
+			break
+		}
+		visited[varName] = true
+
+		// Check if this is a parameter
+		isParam := false
+		for _, pn := range paramNames {
+			if pn == varName {
+				isParam = true
+				break
+			}
+		}
+		if receiverName != "" && varName == receiverName {
+			isParam = true
+		}
+
+		if isParam {
+			// Check if parameter was reassigned before callPos
+			if reassignPos, wasReassignedBefore := reassignments[varName]; wasReassignedBefore {
+				if reassignPos < callPos {
+					return varName, true
+				}
+			}
+			return varName, false
+		}
+
+		// Not a parameter directly, check if it's an alias
+		aliasOf, hasAlias := aliases[varName]
+		if !hasAlias {
+			// Not an alias, not a parameter
+			return "", false
+		}
+		varName = aliasOf
+	}
+
+	return "", false
+}
+
+// inferTransitiveConstraints performs fixed-point iteration to infer constraints.
+// It propagates callee requires constraints to callers through parameter passthroughs.
+func inferTransitiveConstraints(
+	funcConstraints map[string]*funcInfo,
+	passthroughs map[string][]parameterPassthrough,
+	maxDepth int,
+) {
+	if maxDepth == 0 {
+		return // Inference disabled
+	}
+
+	// Build reverse call graph: callee -> list of passthroughs that call it
+	reverseGraph := buildReverseCallGraph(passthroughs)
+
+	// Fixed-point iteration (max 1000 iterations to prevent infinite loops)
+	for iteration := 0; iteration < 1000; iteration++ {
+		changed := false
+
+		// For each function that has requires (explicit or inferred)
+		for funcName, info := range funcConstraints {
+			// Get all requires for this function (explicit + inferred)
+			allRequires := getAllRequires(info)
+			if len(allRequires) == 0 {
+				continue
+			}
+
+			// Find all passthroughs where this function is the callee
+			callerPassthroughs := reverseGraph[funcName]
+
+			for _, pt := range callerPassthroughs {
+				if pt.wasReassigned {
+					// Parameter was reassigned before the call, can't propagate constraint
+					continue
+				}
+
+				// Check if calleeParam index is valid
+				if pt.calleeParam >= len(info.paramNames) {
+					continue
+				}
+				calleeParamName := info.paramNames[pt.calleeParam]
+
+				// For each requires constraint on the callee
+				for _, req := range allRequires {
+					// Only propagate constraints that apply to the parameter being passed
+					if req.constraint.Variable != calleeParamName {
+						continue
+					}
+
+					// Calculate new depth
+					newDepth := req.source.depth + 1
+					if maxDepth > 0 && newDepth > maxDepth {
+						continue // Depth limit reached
+					}
+
+					// Create inferred constraint for the caller
+					// Rewrite the constraint variable to use the caller's param name
+					newConstraint := types.Constraint{
+						Variable: pt.callerParam,
+						Operator: req.constraint.Operator,
+						Value:    req.constraint.Value,
+						Raw:      pt.callerParam + " " + req.constraint.Operator + " " + req.constraint.Value,
+						Kind:     "requires",
+					}
+
+					// Build the chain: caller -> ... -> original source
+					var newChain []string
+					if len(req.source.chain) == 0 {
+						// First level inference: chain is [callee]
+						newChain = []string{funcName}
+					} else {
+						// Deeper inference: prepend callee to existing chain
+						newChain = append([]string{funcName}, req.source.chain...)
+					}
+
+					newInferred := inferredConstraint{
+						paramName:  pt.callerParam,
+						constraint: newConstraint,
+						source: constraintSource{
+							calledFunc:  funcName,
+							calledParam: calleeParamName,
+							chain:       newChain,
+							depth:       newDepth,
+						},
+					}
+
+					// Add to caller's inferred requires if not already present
+					callerInfo := funcConstraints[pt.callerFunc]
+					if callerInfo != nil && !hasInferredConstraint(callerInfo, newInferred) {
+						callerInfo.inferredRequires = append(callerInfo.inferredRequires, newInferred)
+						changed = true
+					}
+				}
+			}
+		}
+
+		if !changed {
+			break // Fixed-point reached
+		}
+	}
+}
+
+// getAllRequires returns explicit and inferred requires as a unified slice of inferredConstraint.
+// Explicit requires are converted to inferredConstraint with depth 0.
+func getAllRequires(info *funcInfo) []inferredConstraint {
+	var result []inferredConstraint
+
+	// Add explicit requires with depth 0
+	for _, req := range info.requires {
+		result = append(result, inferredConstraint{
+			paramName:  req.Variable,
+			constraint: req,
+			source: constraintSource{
+				depth: 0,
+			},
+		})
+	}
+
+	// Add already inferred requires
+	result = append(result, info.inferredRequires...)
+
+	return result
+}
+
+// hasInferredConstraint checks if an equivalent inferred constraint already exists.
+// Two constraints are equivalent if they have the same paramName, operator, and value.
+func hasInferredConstraint(info *funcInfo, c inferredConstraint) bool {
+	for _, existing := range info.inferredRequires {
+		if existing.paramName == c.paramName &&
+			existing.constraint.Operator == c.constraint.Operator &&
+			existing.constraint.Value == c.constraint.Value {
+			return true
+		}
+	}
+	return false
+}
+
+// buildReverseCallGraph creates a callee -> callers mapping from passthroughs.
+// The key is the callee function name, and the value is all passthroughs that call it.
+func buildReverseCallGraph(passthroughs map[string][]parameterPassthrough) map[string][]parameterPassthrough {
+	result := make(map[string][]parameterPassthrough)
+
+	for _, pts := range passthroughs {
+		for _, pt := range pts {
+			result[pt.calleeFunc] = append(result[pt.calleeFunc], pt)
+		}
+	}
 
 	return result
 }
@@ -1495,6 +1817,48 @@ func checkAllReturnStmts(pass *analysis.Pass, insp *inspector.Inspector, funcCon
 	})
 }
 
+// requiresForChecking represents a constraint to check, tracking whether it was inferred.
+type requiresForChecking struct {
+	constraint types.Constraint
+	isInferred bool
+	source     constraintSource // Only set if isInferred
+}
+
+// getAllRequiresForChecking returns all requires (explicit and inferred) for checking.
+// Explicit requires come first, followed by inferred requires.
+func getAllRequiresForChecking(info *funcInfo) []requiresForChecking {
+	var result []requiresForChecking
+
+	// Add explicit requires
+	for _, req := range info.requires {
+		result = append(result, requiresForChecking{
+			constraint: req,
+			isInferred: false,
+		})
+	}
+
+	// Add inferred requires
+	for _, inf := range info.inferredRequires {
+		result = append(result, requiresForChecking{
+			constraint: inf.constraint,
+			isInferred: true,
+			source:     inf.source,
+		})
+	}
+
+	return result
+}
+
+// formatInferenceChain formats a chain like ["g", "h", "k"] as "g -> h -> k".
+func formatInferenceChain(callerFunc string, chain []string) string {
+	if len(chain) == 0 {
+		return callerFunc
+	}
+	// Chain format: callerFunc -> chain[0] -> chain[1] -> ...
+	parts := append([]string{callerFunc}, chain...)
+	return strings.Join(parts, " -> ")
+}
+
 // checkCallSite checks if a function call satisfies the callee's requires constraints.
 //
 // requires: pass != nil
@@ -1508,7 +1872,7 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 
 	// Look up constraints for this function
 	info, ok := funcConstraints[funcName]
-	if !ok || len(info.requires) == 0 {
+	if !ok || (len(info.requires) == 0 && len(info.inferredRequires) == 0) {
 		return
 	}
 
@@ -1531,20 +1895,25 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 	// Get error checks that completed before this call line
 	activeErrorChecks := getActiveErrorChecks(funcErrorChecks, callerFunc, callPos.Line)
 
-	// Get return facts that apply before this call line, considering error checks for conditions
-	activeReturnFacts := getActiveReturnFacts(funcReturnFacts, callerFunc, callPos.Line, activeErrorChecks)
+	// Get if-branch facts that apply at this call position
+	activeIfBranchFacts := getActiveIfBranchFacts(pass, funcIfBranchFacts, callerFunc, call.Pos())
+
+	// Get return facts that apply before this call line, considering error checks and if-branch facts for conditions
+	activeReturnFacts := getActiveReturnFacts(funcReturnFacts, callerFunc, callPos.Line, activeErrorChecks, activeIfBranchFacts)
 
 	// Get parameter facts for the caller function (filtering out reassigned ones)
 	activeParamFacts := getActiveParameterFacts(funcParameterFacts[callerFunc], paramReassignments, call.Pos())
 
-	// Get if-branch facts that apply at this call position
-	activeIfBranchFacts := getActiveIfBranchFacts(pass, funcIfBranchFacts, callerFunc, call.Pos())
-
 	// Build call expression string for error messages
 	callExprStr := formatCallExpr(pass, funcName, call.Args)
 
+	// Get all requires (explicit + inferred) for checking
+	allRequires := getAllRequiresForChecking(info)
+
 	// Check each requires constraint
-	for _, constraint := range info.requires {
+	for _, reqCheck := range allRequires {
+		constraint := reqCheck.constraint
+
 		// Find which parameter this constraint is for
 		// For compound constraints, get variable from the first child
 		constraintVar := getConstraintVariable(constraint)
@@ -1561,14 +1930,27 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 
 				switch result {
 				case violated:
-					pass.Reportf(call.Pos(), "constraint violated: %s in call %s",
-						constraint.Raw, methodCallStr)
+					if reqCheck.isInferred {
+						chainStr := formatInferenceChain(funcName, reqCheck.source.chain)
+						pass.Reportf(call.Pos(), "constraint violated: %s (inferred from %s)",
+							constraint.Raw, chainStr)
+					} else {
+						pass.Reportf(call.Pos(), "constraint violated: %s in call %s",
+							constraint.Raw, methodCallStr)
+					}
 				case unknown:
 					// For "cannot prove" warnings, suggest adding an assumes comment
 					lineStart := getLineStart(pass, call.Pos())
+					var msg string
+					if reqCheck.isInferred {
+						chainStr := formatInferenceChain(funcName, reqCheck.source.chain)
+						msg = fmt.Sprintf("cannot prove constraint: %s (inferred from %s)", constraint.Raw, chainStr)
+					} else {
+						msg = fmt.Sprintf("cannot prove constraint: %s in call %s", constraint.Raw, methodCallStr)
+					}
 					pass.Report(analysis.Diagnostic{
 						Pos:     call.Pos(),
-						Message: fmt.Sprintf("cannot prove constraint: %s in call %s", constraint.Raw, methodCallStr),
+						Message: msg,
 						SuggestedFixes: []analysis.SuggestedFix{{
 							Message: fmt.Sprintf("add assumes: %s", constraint.Raw),
 							TextEdits: []analysis.TextEdit{{
@@ -1618,14 +2000,27 @@ func checkCallSite(pass *analysis.Pass, call *ast.CallExpr, funcConstraints map[
 
 		switch result {
 		case violated:
-			pass.Reportf(call.Pos(), "constraint violated: %s in call %s",
-				constraint.Raw, callExprStr)
+			if reqCheck.isInferred {
+				chainStr := formatInferenceChain(funcName, reqCheck.source.chain)
+				pass.Reportf(call.Pos(), "constraint violated: %s (inferred from %s)",
+					constraint.Raw, chainStr)
+			} else {
+				pass.Reportf(call.Pos(), "constraint violated: %s in call %s",
+					constraint.Raw, callExprStr)
+			}
 		case unknown:
 			// For "cannot prove" warnings, suggest adding an assumes comment
 			lineStart := getLineStart(pass, call.Pos())
+			var msg string
+			if reqCheck.isInferred {
+				chainStr := formatInferenceChain(funcName, reqCheck.source.chain)
+				msg = fmt.Sprintf("cannot prove constraint: %s (inferred from %s)", constraint.Raw, chainStr)
+			} else {
+				msg = fmt.Sprintf("cannot prove constraint: %s in call %s", constraint.Raw, callExprStr)
+			}
 			pass.Report(analysis.Diagnostic{
 				Pos:     call.Pos(),
-				Message: fmt.Sprintf("cannot prove constraint: %s in call %s", constraint.Raw, callExprStr),
+				Message: msg,
 				SuggestedFixes: []analysis.SuggestedFix{{
 					Message: fmt.Sprintf("add assumes: %s", constraint.Raw),
 					TextEdits: []analysis.TextEdit{{
@@ -1719,16 +2114,22 @@ func getActiveErrorChecks(funcErrorChecks map[string][]errorCheck, funcName stri
 // For conditional facts, evaluates whether the condition is satisfied based on error checks.
 //
 // returns: result != nil
-func getActiveReturnFacts(funcReturnFacts map[string][]returnFact, funcName string, line int, errorChecks []errorCheck) []types.Constraint {
+func getActiveReturnFacts(funcReturnFacts map[string][]returnFact, funcName string, line int, errorChecks []errorCheck, ifBranchFacts []types.Constraint) []types.Constraint {
 	var result []types.Constraint
 	if funcName == "" {
 		return result
 	}
 
-	// Build a set of variables known to be nil (from error checks)
+	// Build a set of variables known to be nil (from error checks or if-branch facts)
 	knownNilVars := make(map[string]bool)
 	for _, ec := range errorChecks {
 		knownNilVars[ec.varName] = true
+	}
+	// Also check if-branch facts for "var == nil" conditions
+	for _, fact := range ifBranchFacts {
+		if fact.Operator == "==" && fact.Value == "nil" {
+			knownNilVars[fact.Variable] = true
+		}
 	}
 
 	for _, rf := range funcReturnFacts[funcName] {
@@ -1747,7 +2148,7 @@ func getActiveReturnFacts(funcReturnFacts map[string][]returnFact, funcName stri
 					targetVar = rf.condition.Variable
 				}
 
-				// Check if we know this variable is nil (from an error check)
+				// Check if we know this variable is nil (from an error check or if-branch fact)
 				if !knownNilVars[targetVar] {
 					// Condition not satisfied, skip this fact
 					continue
@@ -2124,11 +2525,11 @@ func checkReturnStmt(pass *analysis.Pass, ret *ast.ReturnStmt, funcConstraints m
 	// Get error checks that completed before this return
 	activeErrorChecks := getActiveErrorChecks(funcErrorChecks, containingName, retPos.Line)
 
-	// Get return facts that apply before this return
-	activeReturnFacts := getActiveReturnFacts(funcReturnFacts, containingName, retPos.Line, activeErrorChecks)
-
 	// Get if-branch facts that apply at this return position
 	activeIfBranchFacts := getActiveIfBranchFacts(pass, funcIfBranchFacts, containingName, ret.Pos())
+
+	// Get return facts that apply before this return, considering error checks and if-branch facts for conditions
+	activeReturnFacts := getActiveReturnFacts(funcReturnFacts, containingName, retPos.Line, activeErrorChecks, activeIfBranchFacts)
 
 	// Check return values against constraints
 	for _, constraint := range containingInfo.returns {

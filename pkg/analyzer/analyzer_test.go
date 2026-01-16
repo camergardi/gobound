@@ -127,3 +127,8 @@ func TestAnalyzerFieldConstraint(t *testing.T) {
 	testdata := analysistest.TestData()
 	analysistest.Run(t, testdata, analyzer.Analyzer, "fieldconstraint")
 }
+
+func TestAnalyzerElseCheck(t *testing.T) {
+	testdata := analysistest.TestData()
+	analysistest.Run(t, testdata, analyzer.Analyzer, "elsecheck")
+}
