@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Version is the server version.
@@ -82,6 +83,26 @@ func analyzeHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(AnalyzeResponse{
 			Success: false,
 			Error:   "Code field is required",
+		})
+		return
+	}
+
+	// Security: validate UTF-8 and check for null bytes
+	if !utf8.ValidString(req.Code) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(AnalyzeResponse{
+			Success: false,
+			Error:   "Code must be valid UTF-8",
+		})
+		return
+	}
+	if strings.ContainsRune(req.Code, '\x00') {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(AnalyzeResponse{
+			Success: false,
+			Error:   "Code contains invalid characters",
 		})
 		return
 	}
