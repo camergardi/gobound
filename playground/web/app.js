@@ -287,6 +287,54 @@
         updateLineNumbers();
     }
 
+    // Scroll editor to a specific line number
+    function scrollToLine(lineNumber) {
+        // Get computed styles for accurate line height calculation
+        const computedStyle = window.getComputedStyle(codeEditor);
+        const fontSize = parseFloat(computedStyle.fontSize);
+        const lineHeight = parseFloat(computedStyle.lineHeight);
+
+        // Calculate actual line height (lineHeight can be 'normal' or a multiplier)
+        const actualLineHeight = isNaN(lineHeight) ? fontSize * 1.5 : lineHeight;
+
+        // Get padding to account for editor padding
+        const paddingTop = parseFloat(computedStyle.paddingTop);
+
+        // Calculate scroll position: (lineNumber - 1) to make it 0-indexed
+        // Subtract a few lines to show context above the target line
+        const contextLines = 3;
+        const targetLine = Math.max(0, lineNumber - 1 - contextLines);
+        const scrollPosition = targetLine * actualLineHeight;
+
+        // Scroll the editor
+        codeEditor.scrollTop = scrollPosition;
+
+        // Also scroll line numbers to match
+        syncScroll();
+
+        // Focus the editor
+        codeEditor.focus();
+
+        // Try to position cursor at the line (optional, helps user see where they are)
+        const lines = codeEditor.value.split('\n');
+        let charPosition = 0;
+        for (let i = 0; i < lineNumber - 1 && i < lines.length; i++) {
+            charPosition += lines[i].length + 1; // +1 for newline
+        }
+        codeEditor.setSelectionRange(charPosition, charPosition);
+    }
+
+    // Handle click on diagnostic to navigate to line
+    function handleDiagnosticClick(event) {
+        const diagnosticEl = event.target.closest('.diagnostic');
+        if (!diagnosticEl) return;
+
+        const line = parseInt(diagnosticEl.dataset.line, 10);
+        if (!isNaN(line) && line > 0) {
+            scrollToLine(line);
+        }
+    }
+
     // Initialize the application
     function init() {
         // Event listeners
@@ -294,6 +342,7 @@
         codeEditor.addEventListener('keydown', handleKeyDown);
         codeEditor.addEventListener('input', handleEditorChange);
         codeEditor.addEventListener('scroll', syncScroll);
+        diagnosticsEl.addEventListener('click', handleDiagnosticClick);
 
         // Initialize line numbers
         updateLineNumbers();

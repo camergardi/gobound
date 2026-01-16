@@ -333,6 +333,12 @@ main {
     border-radius: 4px;
     font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', 'Consolas', monospace;
     font-size: 13px;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.diagnostic:hover {
+    filter: brightness(1.2);
 }
 
 .diagnostic:last-child {
@@ -358,6 +364,14 @@ main {
     color: #58a6ff;
     white-space: nowrap;
     min-width: 80px;
+    text-decoration: underline;
+    text-decoration-style: dotted;
+    text-underline-offset: 2px;
+}
+
+.diagnostic:hover .diagnostic-location {
+    text-decoration-style: solid;
+    color: #79c0ff;
 }
 
 .diagnostic-level {

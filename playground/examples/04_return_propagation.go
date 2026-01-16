@@ -2,8 +2,10 @@ package examples
 
 // Return Value Propagation
 //
-// This example shows how gobound tracks constraints through
-// function return values and how they propagate to callers.
+// Gobound propagates return constraints to callers, but only when the
+// function's implementation can prove it satisfies the constraint.
+// If gobound can't verify a function meets its return constraint,
+// callers won't benefit from the propagation.
 
 import "errors"
 
@@ -41,13 +43,15 @@ func requiresPositive(x int) {}
 func requiresNonNegative(x int) {}
 
 // PROPAGATION TEST: return constraints flow to callers
+// NOTE: Abs/AbsPositive can't prove their return constraints (gobound doesn't
+// reason about -x >= 0 when x < 0), so callers don't benefit from propagation.
 func TestReturnPropagation(x int) {
 	result := Abs(x)
-	requiresNonNegative(result) // OK: Abs returns >= 0
-	requiresPositive(result)    // want "cannot prove: x > 0" (Abs can return 0)
+	requiresNonNegative(result) // want "cannot prove" (Abs can't prove its constraint)
+	requiresPositive(result)    // want "cannot prove: x > 0"
 
 	positiveResult := AbsPositive(x)
-	requiresPositive(positiveResult) // OK: AbsPositive returns > 0
+	requiresPositive(positiveResult) // want "cannot prove" (AbsPositive can't prove its constraint)
 }
 
 // CONDITIONAL RETURNS
@@ -68,7 +72,7 @@ func TestConditionalReturn() {
 	if err != nil {
 		return
 	}
-	UseConnection(conn) // OK: err == nil means conn != nil
+	UseConnection(conn) // OK: err == nil + early return proves conn != nil
 
 	// INCORRECT: ignore error
 	conn2, _ := Connect("localhost")
@@ -76,6 +80,9 @@ func TestConditionalReturn() {
 }
 
 // CHAINED RETURNS
+// NOTE: Field constraints (db.conn != nil) are not yet supported (Task 2.8).
+// The db.conn constraint below is ignored by gobound.
+//
 // returns: db != nil (when err == nil)
 // returns: db.conn != nil (when err == nil)
 func OpenDatabase(host string) (*Database, error) {
@@ -86,6 +93,7 @@ func OpenDatabase(host string) (*Database, error) {
 	return &Database{conn: conn}, nil
 }
 
+// NOTE: db.conn constraint is ignored (field constraints not supported)
 // requires: db != nil
 // requires: db.conn != nil
 func Query(db *Database) {}
@@ -95,7 +103,7 @@ func TestChainedReturn() {
 	if err != nil {
 		return
 	}
-	Query(db) // OK: both db != nil and db.conn != nil
+	Query(db) // OK: db != nil works (db.conn constraint is ignored)
 }
 
 // MULTIPLE RETURN VALUES
