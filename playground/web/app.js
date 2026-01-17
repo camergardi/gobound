@@ -255,15 +255,48 @@
         updateLineNumbers();
     }
 
-    // Update line numbers in the gutter
+    // Update line numbers in the gutter, accounting for wrapped lines
     function updateLineNumbers() {
         const lines = codeEditor.value.split('\n');
         const lineCount = lines.length;
 
+        // Get editor dimensions for wrap calculation
+        const computedStyle = window.getComputedStyle(codeEditor);
+        const editorWidth = codeEditor.clientWidth - parseFloat(computedStyle.paddingLeft) - parseFloat(computedStyle.paddingRight);
+        const fontSize = parseFloat(computedStyle.fontSize);
+        const lineHeight = parseFloat(computedStyle.lineHeight);
+        const actualLineHeight = isNaN(lineHeight) ? fontSize * 1.5 : lineHeight;
+
+        // Create a hidden element to measure text width
+        let measureEl = document.getElementById('line-measure');
+        if (!measureEl) {
+            measureEl = document.createElement('span');
+            measureEl.id = 'line-measure';
+            measureEl.style.cssText = `
+                position: absolute;
+                visibility: hidden;
+                white-space: pre;
+                font-family: ${computedStyle.fontFamily};
+                font-size: ${computedStyle.fontSize};
+                tab-size: ${computedStyle.tabSize || 4};
+            `;
+            document.body.appendChild(measureEl);
+        }
+
         let html = '';
         for (let i = 1; i <= lineCount; i++) {
             const highlighted = errorLines.has(i) ? ' highlighted' : '';
+
+            // Calculate how many visual lines this logical line takes
+            measureEl.textContent = lines[i - 1] || ' ';
+            const textWidth = measureEl.offsetWidth;
+            const wrappedLines = Math.max(1, Math.ceil(textWidth / editorWidth));
+
+            // First line gets the number, wrapped lines get empty spacers
             html += `<span class="line-number${highlighted}">${i}</span>`;
+            for (let w = 1; w < wrappedLines; w++) {
+                html += `<span class="line-number line-wrap-spacer"></span>`;
+            }
         }
         lineNumbersEl.innerHTML = html;
     }
@@ -344,6 +377,9 @@
         codeEditor.addEventListener('scroll', syncScroll);
         diagnosticsEl.addEventListener('click', handleDiagnosticClick);
 
+        // Recalculate line numbers on resize (for wrap calculation)
+        window.addEventListener('resize', debounce(updateLineNumbers, 100));
+
         // Initialize line numbers
         updateLineNumbers();
 
@@ -355,6 +391,15 @@
 
         // Focus the editor
         codeEditor.focus();
+    }
+
+    // Debounce utility for resize handler
+    function debounce(fn, delay) {
+        let timeout;
+        return function(...args) {
+            clearTimeout(timeout);
+            timeout = setTimeout(() => fn.apply(this, args), delay);
+        };
     }
 
     // Start when DOM is ready

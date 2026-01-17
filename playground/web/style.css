@@ -204,6 +204,10 @@ main {
     font-weight: bold;
 }
 
+.line-numbers .line-wrap-spacer {
+    visibility: hidden;
+}
+
 #code-editor {
     flex: 1;
     height: 100%;
@@ -218,6 +222,8 @@ main {
     resize: none;
     tab-size: 4;
     overflow-y: auto;
+    word-wrap: break-word;
+    white-space: pre-wrap;
 }
 
 #code-editor:focus {
