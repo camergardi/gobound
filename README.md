@@ -2,8 +2,6 @@
 
 **Static constraint verification for Go** — catch nil dereferences, division by zero, and invalid states at compile time.
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/gobound/gobound.svg)](https://pkg.go.dev/github.com/gobound/gobound)
-
 Gobound lets you express preconditions, postconditions, and invariants that Go's type system cannot capture, then verifies them statically.
 
 ```go
